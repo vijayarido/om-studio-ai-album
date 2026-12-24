@@ -21,13 +21,15 @@ Ready EXEs are also attached to tagged Releases (`v*`). The EXE opens the app in
 | **8 spread styles** | Royal Editorial, Pastel Minimal, Cinematic Split, Traditional Floral, Pre-Wedding Diagonal, Editorial Monochrome, Romantic Circles, Modern Geometric. Default 36 × 12 in double-page spread at 300 DPI (10800 × 3600 px). Size, DPI, bleed, safe margin and gutter are configurable. |
 | **Editor** | Spread preview, click a slot, drag photos from the photo list onto a slot (or click to fill the selected slot), drag inside the selected slot to move the crop, zoom slider, auto face focus, title/subtitle, style switch, undo/redo, spread thumbnails, QC, export. |
 | **Photo Library** | Grid with status/event/search filters, ✓ select, ✕ reject, ↺ reset. Manual decisions are locked and kept when selection runs again. |
-| **AI Creative Designer** | Style gallery + style suggestion (built-in offline rules, or optional configured Ollama / OpenAI-compatible endpoint). |
+| **AI Creative Designer** | Style gallery + style suggestion (built-in offline rules, or optional configured FreeLLMAPI / Ollama / OpenAI-compatible endpoint). |
 | **PSD Template Filler** | Reads real PSD/PSB files with `psd-tools`, finds Smart Objects and layers named like `Photo 1` / `Image 1`, fills a flattened preview, and generates an Adobe ExtendScript (JSX) for Photoshop 2023. Optional "Run in Photoshop" button (beta). |
 | **Layered PSD export** | Real layered PSD without Photoshop: Background + one RGBA layer per photo + Graphics (text/frames) layer. Validated with `psd-tools`. |
 | **Quality Control** | Resolution vs DPI, blur, exposure, face cropped by frame, face on the center gutter, empty slots, repeated photos, safe margin, long titles, bleed, ICC profile. JSON + Markdown reports are saved in `reports/`. |
 | **Export** | JPG (quality 95), PNG, print PDF (one page per spread), layered PSD, project backup ZIP. Optional CMYK JPG with an ICC profile set in Settings. |
 | **Agents** | 11 specialist agents coordinated by one orchestrator: Project Manager, Photo Analysis, Face & People, Wedding Story, Album Selection, Creative Design, Background Design, Photoshop, Quality Control, Export, Browser. Every action is logged in the project database and shown in the Agent Control Center. |
-| **Voice assistant** | Hindi, Gujarati and English commands. Speech recognition uses the browser Web Speech API (works in Edge/Chrome); typed commands always work. Examples: "Is wedding ki best 200 photos select karo", "Royal theme mein album banao", "Is page ka background change karo", "Photoshop mein ye spread open karo", "Complete album export karo", "Bride aur groom ki best photos ko highlight karo". |
+| **Om Assistant (AI chatbot + voice typing)** | Floating 🤖 chat panel on every screen. A wedding-photography-expert agent answers questions and controls the whole app: scan, select, design, full auto album, style suggestion, QC, highlight couple, change style, page nav, fill PSD template, open Photoshop, export, open any page, create project. Voice typing (mic) uses the browser Web Speech API; replies are spoken. With **FreeLLMAPI** (or Ollama / OpenAI-compatible) the LLM plans the actions; without any AI provider the built-in offline command rules do the same work. Hindi, Gujarati, English and Hinglish. |
+| **FreeLLMAPI support** | Built-in provider preset for the free, open-source [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) router: URL `http://127.0.0.1:3001/v1`, model `auto`, unified key optional. Settings → AI Providers → **FreeLLMAPI** → **Test AI connection**. |
+| **Voice assistant** | Top-bar 🎙 button opens the assistant chat and starts voice typing; the Agent Control Center input and old voice bar use the same assistant brain. Examples: "Poora album auto banao", "Photos scan karo", "100 best photos select karo", "Royal theme mein album banao", "Is page ka style pastel karo", "Quality check karo", "PSD template fill karo", "Settings kholo", "Complete album export karo", "Bride aur groom ki best photos highlight karo", "kitni photo hai status batao". |
 | **Browser Agent** | Researches design references through the Chrome DevTools Protocol (CDP). You start Edge/Chrome with `--remote-debugging-port=9222` and save the URL in Settings. The agent never uploads, publishes, purchases or downloads files. |
 | **UI languages** | English, हिंदी, ગુજરાતી. |
 | **System Check** | Read-only report: OS, CPU, RAM, GPU, free disk, Python, Node, Photoshop path/version, `C:\Program Files\One Click Album 2024` presence, app data folder. |
@@ -41,6 +43,15 @@ Ready EXEs are also attached to tagged Releases (`v*`). The EXE opens the app in
 4. **Export Manager** → tick JPG/PDF/PSD/ZIP → **Export Album** → download from the list.
 
 Full steps: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+
+## FreeLLMAPI setup (optional AI brain)
+
+1. Install FreeLLMAPI on the same PC (Node.js 20+ or Docker, or its Windows app) and start it. It listens on `http://localhost:3001`.
+2. Open `http://localhost:3001`, add your free provider keys (for example Google AI Studio, Groq) on the **Keys** page, and copy the unified key.
+3. In Om Studio: **Settings → AI Providers → Provider = FreeLLMAPI**, keep URL `http://127.0.0.1:3001/v1`, model `auto`, paste the unified key, then press **Test AI connection** and **Save**.
+4. Open the 🤖 **Om Assistant** button (bottom-right) and chat or use the mic. Example: "Is wedding ka full auto album banao aur phir complete export karo".
+
+Without FreeLLMAPI the assistant still runs everything with the built-in offline rules, but it only understands commands, not free-form questions.
 
 ## Run from source
 
@@ -86,28 +97,31 @@ om_studio/
   jobs.py                   in-process background jobs with progress/logs
   core/                     analysis, events, selection, layouts, render, design,
                             qc, export, psd (template), psd_writer, photoshop,
-                            browser_agent, voice, ai_providers, system_info, folders
+                            browser_agent, voice, ai_providers, assistant, system_info, folders
   agents/orchestrator.py    11 agents + workflow controller + voice actions
   api/server.py             FastAPI REST API + static UI
-  web/                      index.html, styles.css, app.js, editor.js, views.js (no build step)
+  web/                      index.html, styles.css, chat.css, app.js, editor.js,
+                            views.js, chat.js (no build step)
   resources/fonts/          DejaVu Serif/Sans (bundled, see licence note)
 scripts/                    fetch_resources.py, make_demo_photos.py, make_icon.py
-tests/                      pytest: core pipeline, styles, PSD round-trip, face cascades, voice, API flow
+tests/                      pytest: core pipeline, styles, PSD round-trip, face cascades, voice, API flow, assistant chat
+curdocs/                    phase-1 inspection, architecture, user guide
 docs/                       phase-1 inspection, architecture, user guide
 ```
 
-## Honest limitations (v1.0.0)
+## Honest limitations (v1.1.0)
 
 - **Not tested with real wedding photos or a real Photoshop 2023 installation** in the build environment (Linux VM). The pipeline is tested on synthetic photos (scores, duplicates, events, styles, QC, exports). Photoshop detection/launch and the generated JSX are **beta** until tested on your Windows PC.
 - **"Omni Browser"**: the guide names "Omni Browser" but gives no API. No public integration could be verified, so the Browser Agent uses the **Chrome DevTools Protocol** (Edge/Chrome with remote debugging). It works with any CDP-capable browser; tested only for the "not connected" error path.
 - **Bride/groom/family identity recognition is not implemented** (would need a face-embedding model). "Highlight couple photos" selects the best photos with 2+ detected faces; face-aware cropping uses detected face boxes. Manual accept/reject is available.
-- **AI providers**: optional, configured by you. Default is a free offline rule engine. No image-generation model is bundled and no model is downloaded automatically.
+- **AI providers**: optional, configured by you. Default is a free offline rule engine. FreeLLMAPI / Ollama / OpenAI-compatible live calls were **not tested against a running server** in the build VM (no router or keys there). The LLM path is covered by tests with a mocked model reply (JSON plan parsing, action whitelist, fallback to rules on error), and every command is also handled by the offline rules. The LLM only plans whitelisted app actions; it cannot run code or touch files outside the app. No image-generation model is bundled and no model is downloaded automatically.
+- **Voice typing** uses the browser Web Speech API (Edge/Chrome, internet needed) and was **not tested with a real microphone** in the build VM; typed chat always works and is tested.
 - **PSD-from-template**: the flat preview is a preview, not a PSD. The editable PSD comes from the Photoshop JSX script (beta). PSD files are never faked or renamed from JPG/PNG.
 - **Layered PSD export**: photos are separate layers, but text is a raster layer inside the Graphics layer (not editable text). Template fill via JSX updates text/smart objects in Photoshop (beta).
 - **Print readiness is not certified.** QC warns when bleed is 0 or no ICC profile is configured. CMYK export requires your own ICC profile.
 - **Event detection** uses time gaps from EXIF (fallback: file time). Labels are generic time-of-day names; photos without metadata share one event.
 - **300 DPI full-size export is heavy** (e.g. 10800 × 3600 px per spread, layered PSD ~150 MB per spread) and can take minutes. Previews stay at 1200 × 400 px.
-- **EXE is unsigned**, and speech recognition availability depends on the browser/OS.
+- **EXE is unsigned**, and speech recognition availability depends on the browser/OS. Voice typing needs internet in Edge/Chrome (Web Speech API) and microphone permission; typed chat always works.
 - The PC inspection described in the guide (hardware, Photoshop, `One Click Album 2024`, disk) is performed by **System Check inside the app on your PC**; the build machine cannot see your PC.
 
 ## Credits
