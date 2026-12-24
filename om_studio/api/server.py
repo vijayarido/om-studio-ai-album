@@ -20,6 +20,8 @@ from ..core.layouts import get_style, list_styles
 from ..core.photoshop import detect_photoshop
 from ..core.system_info import collect_system_info
 from ..core.voice import parse_command
+from ..core.assistant import assistant_chat
+from ..core.ai_providers import test_provider
 from ..store import delete_project_db, list_projects, new_project, now_iso, open_project
 
 SHUTDOWN_EVENT = threading.Event()
@@ -545,6 +547,38 @@ def create_app() -> FastAPI:
     @app.post("/api/voice/parse")
     def voice_parse(body: dict = Body(default={})):
         return parse_command(str(body.get("text") or ""))
+
+    # ---- AI assistant (chat + voice) ---------------------------------------------------------
+    @app.post("/api/ai/test")
+    def ai_test(body: dict = Body(default={})):
+        return test_provider()
+
+    @app.post("/api/chat")
+    def chat_global(body: dict = Body(default={})):
+        text = str(body.get("text") or "").strip()
+        if not text:
+            raise ValueError("Type or say something first.")
+        pid = str(body.get("project_id") or "").strip()
+        st = _store(pid) if pid else None
+        return assistant_chat(text, st, None, body.get("view"), body.get("history"))
+
+    @app.post("/api/projects/{pid}/chat")
+    def chat_project(pid: str, body: dict = Body(default={})):
+        st = _store(pid)
+        text = str(body.get("text") or "").strip()
+        if not text:
+            raise ValueError("Type or say something first.")
+        sid = body.get("spread_id")
+        res = assistant_chat(text, st, int(sid) if sid not in (None, "") else None,
+                             body.get("view"), body.get("history"))
+        try:
+            st.log_agent("design", "assistant", "ok",
+                         f"{'LLM' if res.get('used_llm') else 'rules'}: {text[:80]} -> "
+                         + (", ".join(a['type'] for a in res.get('actions', [])) or 'reply only'))
+            st.touch()
+        except Exception:
+            pass
+        return res
 
     @app.post("/api/projects/{pid}/voice")
     def voice_command(pid: str, body: dict = Body(default={})):
