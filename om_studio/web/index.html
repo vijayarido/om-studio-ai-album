@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Om Studio AI Album</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand">
+      <div class="brand-mark">ॐ</div>
+      <div>
+        <div class="brand-name">OM STUDIO</div>
+        <div class="brand-sub">AI Album</div>
+      </div>
+    </div>
+    <nav id="nav"></nav>
+    <div class="sidebar-foot">
+      <span id="ver" class="muted small">v1.0.0</span>
+      <button id="quitBtn" class="btn small">Quit</button>
+    </div>
+  </aside>
+  <div id="main">
+    <header id="topbar">
+      <span id="viewTitle" class="view-title">Dashboard</span>
+      <div class="topbar-right">
+        <select id="projectSelect" title="Active project"></select>
+        <select id="langSelect" title="Language">
+          <option value="en">English</option>
+          <option value="hi">हिंदी</option>
+          <option value="gu">ગુજરાતી</option>
+        </select>
+        <button id="micBtn" class="mic" title="Voice assistant">🎙</button>
+      </div>
+    </header>
+    <div id="voiceBar" class="voice-bar hidden">
+      <span class="mic-dot">🎙</span>
+      <span id="voiceStatus" class="voice-status">Type a command or press the mic.</span>
+      <input id="voiceInput" class="voice-input" placeholder="e.g. Royal theme mein album banao" autocomplete="off">
+      <button id="voiceSend" class="btn small primary">Send</button>
+      <button id="voiceClose" class="btn small" title="Close">✕</button>
+    </div>
+    <main id="view"></main>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+<div id="modal" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-head"><span id="modalTitle"></span><button id="modalClose" class="btn small">✕</button></div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
