@@ -1,0 +1,10 @@
+fastapi>=0.110
+uvicorn>=0.29
+pillow>=10.1
+numpy>=1.26
+# Haar cascades (cv2.CascadeClassifier) were removed in OpenCV 5.x -> stay on 4.x.
+opencv-python-headless>=4.9,<5
+python-multipart>=0.0.9
+psd-tools>=1.10
+websocket-client>=1.7
+psutil>=5.9

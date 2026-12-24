@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+build/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+
+# Fetched binary resources (python scripts/fetch_resources.py) and generated files
+om_studio/resources/fonts/*.ttf
+om_studio/resources/cascades/*.xml
+assets/
+docs/screenshots/
