@@ -3,6 +3,7 @@
 **AI wedding album designer for Windows 10/11.** Import a wedding photo folder and the agent scans every photo, removes near-duplicates and soft shots, groups the wedding story by event, selects the best photos per event, designs 36 × 12 in spreads in 8 styles, checks quality, and exports JPG, PDF and layered PSD.
 
 > हिंदी में शुरुआती गाइड: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+> v1.1.0 अपग्रेड गाइड: [docs/UPGRADE_v1.1.md](docs/UPGRADE_v1.1.md)
 > ईमानदार स्थिति (क्या पूरा है, क्या बीटा/अधूरा है): [PROGRESS.md](PROGRESS.md)
 
 ## Download the Windows EXE
@@ -105,8 +106,7 @@ om_studio/
   resources/fonts/          DejaVu Serif/Sans (bundled, see licence note)
 scripts/                    fetch_resources.py, make_demo_photos.py, make_icon.py
 tests/                      pytest: core pipeline, styles, PSD round-trip, face cascades, voice, API flow, assistant chat
-curdocs/                    phase-1 inspection, architecture, user guide
-docs/                       phase-1 inspection, architecture, user guide
+docs/                       phase-1 inspection, architecture, user guide, v1.1 upgrade guide
 ```
 
 ## Honest limitations (v1.1.0)
