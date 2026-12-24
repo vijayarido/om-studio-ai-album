@@ -1,8 +1,9 @@
 """Flexible AI provider layer.
 
-Providers are optional and user-configured: local Ollama, any OpenAI-compatible
-endpoint, or the built-in rule engine (default, free, offline). Nothing here
-downloads models or calls paid services unless the user configures a provider.
+Providers are optional and user-configured: FreeLLMAPI (local free-LLM router),
+local Ollama, any OpenAI-compatible endpoint, or the built-in rule engine
+(default, free, offline). Nothing here downloads models or calls paid services
+unless the user configures a provider.
 """
 from __future__ import annotations
 
@@ -14,57 +15,101 @@ from ..config import load_settings
 from .layouts import STYLES
 
 STYLE_IDS = [s["id"] for s in STYLES]
+OPENAI_LIKE = ("openai", "freellmapi")
+
+
+def _openai_like_target(s: dict, prov: str) -> tuple[str, str, str]:
+    """Return (base_url, api_key, model) for an OpenAI-compatible provider."""
+    if prov == "freellmapi":
+        base = str(s.get("freellmapi_url") or "http://127.0.0.1:3001/v1").strip().rstrip("/")
+        key = str(s.get("freellmapi_key") or "").strip()
+        model = str(s.get("freellmapi_model") or "auto").strip() or "auto"
+        return base, key, model
+    base = str(s.get("openai_base_url") or "").strip().rstrip("/")
+    key = str(s.get("openai_api_key") or "").strip()
+    model = str(s.get("openai_model") or "").strip()
+    return base, key, model
 
 
 def provider_info(settings: dict | None = None) -> dict:
     s = settings or load_settings()
     prov = str(s.get("ai_provider") or "none").lower()
+    if prov == "freellmapi":
+        base, _key, model = _openai_like_target(s, prov)
+        ok = bool(base)
+        return {"provider": "freellmapi", "configured": ok, "model": model, "base_url": base,
+                "note": ("FreeLLMAPI router at " + base + ". Add free provider keys in the FreeLLMAPI dashboard.")
+                if ok else "FreeLLMAPI URL is required."}
     if prov == "ollama":
         return {"provider": "ollama", "configured": True, "model": s.get("ollama_model", ""),
                 "note": "Local Ollama server. No cloud calls."}
     if prov == "openai":
-        configured = bool(str(s.get("openai_base_url") or "").strip() and str(s.get("openai_model") or "").strip())
-        return {"provider": "openai", "configured": configured, "model": s.get("openai_model", ""),
+        base, _key, model = _openai_like_target(s, prov)
+        configured = bool(base and model)
+        return {"provider": "openai", "configured": configured, "model": model, "base_url": base,
                 "note": "OpenAI-compatible endpoint." if configured else "Base URL and model are required."}
     return {"provider": "none", "configured": True, "model": "built-in rules",
             "note": "Built-in rule engine: free, offline, no model downloads."}
 
 
-def generate_text(prompt: str, settings: dict | None = None, timeout: float = 25.0) -> tuple[str | None, str]:
-    """Return (text, error). Uses the configured provider; never raises."""
+def _post_json(url: str, body: dict, headers: dict, timeout: float) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def chat(messages: list[dict], settings: dict | None = None, timeout: float = 60.0,
+         temperature: float = 0.4) -> tuple[str | None, str]:
+    """Send a chat conversation to the configured provider. Returns (text, error). Never raises."""
     s = settings or load_settings()
     prov = str(s.get("ai_provider") or "none").lower()
     if prov == "ollama":
-        url = str(s.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/") + "/api/generate"
-        body = json.dumps({"model": s.get("ollama_model") or "llama3.1", "prompt": prompt, "stream": False}).encode()
+        url = str(s.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/") + "/api/chat"
+        body = {"model": s.get("ollama_model") or "llama3.1", "messages": messages,
+                "stream": False, "options": {"temperature": temperature}}
         try:
-            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                data = json.loads(r.read().decode("utf-8", "replace"))
-            return str(data.get("response") or "").strip(), ""
+            data = _post_json(url, body, {"Content-Type": "application/json"}, timeout)
+            return str((data.get("message") or {}).get("content") or "").strip(), ""
         except Exception as exc:
             return None, f"Ollama request failed: {exc}"
-    if prov == "openai":
-        base = str(s.get("openai_base_url") or "").strip().rstrip("/")
-        model = str(s.get("openai_model") or "").strip()
+    if prov in OPENAI_LIKE:
+        base, key, model = _openai_like_target(s, prov)
         if not base or not model:
-            return None, "OpenAI-compatible provider needs base URL and model."
-        body = json.dumps({
-            "model": model, "temperature": 0.4,
-            "messages": [{"role": "user", "content": prompt}],
-        }).encode()
+            return None, f"{prov} provider needs a base URL and model."
+        body = {"model": model, "temperature": temperature, "messages": messages}
         headers = {"Content-Type": "application/json"}
-        key = str(s.get("openai_api_key") or "").strip()
         if key:
             headers["Authorization"] = f"Bearer {key}"
         try:
-            req = urllib.request.Request(base + "/chat/completions", data=body, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                data = json.loads(r.read().decode("utf-8", "replace"))
-            return str(data["choices"][0]["message"]["content"] or "").strip(), ""
+            data = _post_json(base + "/chat/completions", body, headers, timeout)
+            return str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip(), ""
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace")[:200]
+            except Exception:
+                pass
+            return None, f"{prov} request failed (HTTP {exc.code}): {detail}"
         except Exception as exc:
-            return None, f"OpenAI-compatible request failed: {exc}"
+            return None, f"{prov} request failed: {exc}"
     return None, "No external AI provider configured."
+
+
+def generate_text(prompt: str, settings: dict | None = None, timeout: float = 60.0) -> tuple[str | None, str]:
+    """Single-prompt convenience wrapper around chat()."""
+    return chat([{"role": "user", "content": prompt}], settings, timeout=timeout)
+
+
+def test_provider(settings: dict | None = None) -> dict:
+    """Small live check for the Settings page. Never raises."""
+    s = settings or load_settings()
+    info = provider_info(s)
+    if info["provider"] == "none":
+        return {"ok": True, "provider": "none", "reply": "Built-in rules active. No external AI is needed.",
+                "note": info["note"]}
+    text, err = chat([{"role": "user", "content": "Reply with one word: OK"}], s, timeout=25.0, temperature=0.0)
+    return {"ok": bool(text), "provider": info["provider"], "model": info.get("model", ""),
+            "reply": (text or "")[:120], "note": info["note"], "error": err}
 
 
 def _builtin_style(photos: list[dict], events: list[dict]) -> dict:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_NAME = "Om Studio AI Album"
 APP_ID = "om-studio-ai-album"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # Layout design space. 100 units = 1 inch, tuned for a 36 x 12 in spread.
 UNIT_W = 3600
@@ -27,7 +27,10 @@ DEFAULT_ALBUM = {
 
 DEFAULT_SETTINGS = {
     "language": "en",
-    "ai_provider": "none",          # none | ollama | openai
+    "ai_provider": "none",          # none | freellmapi | ollama | openai
+    "freellmapi_url": "http://127.0.0.1:3001/v1",
+    "freellmapi_key": "",
+    "freellmapi_model": "auto",
     "ollama_url": "http://127.0.0.1:11434",
     "ollama_model": "llama3.1",
     "openai_base_url": "",
