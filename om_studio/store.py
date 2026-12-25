@@ -192,6 +192,10 @@ class ProjectStore:
             "templates": self.kv_get("templates", []),
             "proofing_last": self.kv_get("proofing_last"),
             "psd_last": self.kv_get("psd_last"),
+            "psd_batch": self.kv_get("psd_batch"),
+            "template_folder": self.kv_get("template_folder", ""),
+            "template_folders": self.kv_get("template_folders", []),
+            "live_agent": self.kv_get("live_agent"),
         }
 
     def stats(self) -> dict:

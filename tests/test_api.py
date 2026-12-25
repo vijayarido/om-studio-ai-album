@@ -51,6 +51,19 @@ def test_api_full_flow(tmp_path, monkeypatch, demo_folder):
     thumb = client.get(f"/api/projects/{pid}/photos/{photos[0]['id']}/thumb")
     assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/jpeg"
 
+    # Client proofing: offline HTML gallery + picks import through the API.
+    pf = client.post(f"/api/projects/{pid}/proofing/export", json={"quota": 3}).json()
+    assert pf["photos"] >= 5 and pf["quota"] == 3
+    page = client.get(f"/api/projects/{pid}/proofing/file")
+    assert page.status_code == 200 and b"data:image/jpeg;base64," in page.content
+    picks = [photos[0]["id"], photos[1]["id"]]
+    imp = client.post(f"/api/projects/{pid}/proofing/import",
+                      json={"picks": picks, "client": "API Client", "quota": 3}).json()
+    assert imp["picked"] == 2
+    assert client.post(f"/api/projects/{pid}/proofing/import",
+                       json={"picks": [photos[2]["id"], photos[3]["id"], photos[4]["id"]],
+                             "quota": 2}).status_code == 400
+
     updated = client.patch(f"/api/projects/{pid}/photos/{photos[0]['id']}",
                            json={"status": "rejected", "locked": 1}).json()
     assert updated["status"] == "rejected" and updated["locked"] == 1
@@ -103,7 +116,8 @@ def test_api_full_flow(tmp_path, monkeypatch, demo_folder):
     assert r["error"] == "" or "two or more detected faces" in r["error"]
 
     agents = client.get(f"/api/projects/{pid}/agents").json()
-    assert len(agents["agents"]) == 11
+    assert len(agents["agents"]) == 12
+    assert any(a["id"] == "psd_album_agent" for a in agents["agents"])
     assert any(a["status"] == "ok" for a in agents["agents"])
 
     hist = client.get(f"/api/projects/{pid}/history").json()["history"]
@@ -117,6 +131,7 @@ def test_api_full_flow(tmp_path, monkeypatch, demo_folder):
     ])
     insp = client.post(f"/api/projects/{pid}/psd/inspect", json={"path": str(tpl)}).json()
     assert insp["placeholder_count"] == 2
+    assert all(ph["source"] == "name" for ph in insp["placeholders"])
     fill = client.post(f"/api/projects/{pid}/psd/fill", json={}).json()
     done = _wait(client, fill["id"])
     assert done["status"] == "done", done
@@ -126,6 +141,41 @@ def test_api_full_flow(tmp_path, monkeypatch, demo_folder):
     assert jsx.status_code == 200 and b"placedLayerReplaceContents" in jsx.content
     pv = client.get(f"/api/projects/{pid}/psd/preview")
     assert pv.status_code == 200 and pv.headers["content-type"] == "image/jpeg"
+
+    # PSD folder browse, batch fill and live agent through the API.
+    tpl_dir = tmp_path / "psd_folder"
+    tpl_dir.mkdir()
+    write_psd(tpl_dir / "a.psd", 600, 300, [
+        {"name": "Background", "left": 0, "top": 0, "image": Image.new("RGBA", (600, 300), (30, 30, 30, 255))},
+        {"name": "Photo 1", "left": 40, "top": 40, "image": Image.new("RGBA", (200, 200), (70, 70, 70, 255))},
+        {"name": "Frame Border", "left": 40, "top": 40, "image": Image.new("RGBA", (200, 200), (200, 120, 0, 255))},
+    ])
+    write_psd(tpl_dir / "b.psd", 600, 300, [
+        {"name": "Background", "left": 0, "top": 0, "image": Image.new("RGBA", (600, 300), (30, 30, 30, 255))},
+        {"name": "Photo 1", "left": 40, "top": 40, "image": Image.new("RGBA", (200, 200), (70, 70, 70, 255))},
+        {"name": "Photo 2", "left": 300, "top": 40, "image": Image.new("RGBA", (200, 200), (70, 70, 70, 255))},
+    ])
+    br = client.post(f"/api/projects/{pid}/psd/browse", json={"folder": str(tpl_dir)})
+    assert br.status_code == 200, br.text
+    assert br.json()["total"] == 2 and br.json()["placeholders"] == 3
+    ff = client.post(f"/api/projects/{pid}/psd/fill-folder", json={"folder": str(tpl_dir)}).json()
+    done = _wait(client, ff["id"])
+    assert done["status"] == "done", done
+    assert done["result"]["done"] == 2 and done["result"]["failed"] == 0
+    one = done["result"]["results"][0]
+    pv2 = client.get(f"/api/projects/{pid}/psd/preview?name={one['preview_name']}")
+    assert pv2.status_code == 200 and pv2.content[:2] == b"\xff\xd8"
+    js = client.get(f"/api/projects/{pid}/psd/script?name={one['jsx'].split('/')[-1]}")
+    assert js.status_code == 200 and b"placed.grouped = true" in js.content
+    lv = client.post(f"/api/projects/{pid}/agent/live",
+                     json={"enabled": True, "folder": str(tpl_dir)}).json()
+    assert lv["enabled"] is True and lv["folder"] == str(tpl_dir)
+    tick = client.post(f"/api/projects/{pid}/agent/live", json={"tick": True}).json()
+    assert tick["ran"] is True and tick["filled"] == 2
+    st_live = client.get(f"/api/projects/{pid}/agent/live").json()
+    assert st_live["processed"] == 2 and st_live["pending"] == 0
+    off = client.post(f"/api/projects/{pid}/agent/live", json={"enabled": False}).json()
+    assert off["enabled"] is False
 
     # Browser agent without CDP must explain itself, not fake a result.
     br = client.post("/api/browser/research", json={"query": "wedding album design"})
