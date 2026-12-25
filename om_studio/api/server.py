@@ -14,6 +14,7 @@ from .. import jobs
 from ..agents import orchestrator as orch
 from ..config import APP_NAME, APP_VERSION, load_settings, normalize_album, save_settings, web_dir
 from ..core.browser_agent import BrowserUnavailable, cdp_status, research
+from ..core import live_agent as core_live
 from ..core.export import list_exports
 from ..core.imaging import make_thumbnail
 from ..core.layouts import get_style, list_styles
@@ -58,6 +59,10 @@ def _spread_detail(store, spread: dict) -> dict:
 
 def create_app() -> FastAPI:
     app = FastAPI(title=APP_NAME, version=APP_VERSION)
+    try:
+        core_live.ensure_thread()
+    except Exception:
+        pass
 
     @app.exception_handler(ValueError)
     async def _value_error(_request, exc: ValueError):
@@ -122,6 +127,8 @@ def create_app() -> FastAPI:
                     title="Choose a PSD/PSB template",
                     filetypes=[("Photoshop template", "*.psd *.psb"), ("All files", "*.*")],
                 )
+            elif kind == "psdfolder":
+                path = filedialog.askdirectory(title="Choose the PSD template folder")
             else:
                 path = filedialog.askdirectory(title="Choose the wedding photo folder")
             root.destroy()
@@ -498,21 +505,75 @@ def create_app() -> FastAPI:
     def psd_fill(pid: str, body: dict = Body(default={})):
         st = _store(pid)
         path = str(body.get("path") or "").strip() or None
-        job = jobs.start_job("psd_fill", pid, lambda j: orch.fill_template_project(st, path, job=j))
+        use_llm = bool(body.get("use_llm", True))
+        job = jobs.start_job("psd_fill", pid,
+                             lambda j: orch.fill_template_project(st, path, job=j, use_llm=use_llm))
+        return job.to_dict()
+
+    @app.post("/api/projects/{pid}/psd/browse")
+    def psd_browse(pid: str, body: dict = Body(default={})):
+        st = _store(pid)
+        folder = str(body.get("folder") or "").strip()
+        if not folder:
+            raise ValueError("Give the PSD template folder path.")
+        return orch.browse_templates_for_project(st, folder)
+
+    @app.post("/api/projects/{pid}/psd/fill-folder")
+    def psd_fill_folder(pid: str, body: dict = Body(default={})):
+        st = _store(pid)
+        folder = str(body.get("folder") or "").strip()
+        if not folder:
+            folder = str(st.kv_get("template_folder") or "").strip()
+        if not folder:
+            raise ValueError("Give the PSD template folder path.")
+        only_new = bool(body.get("only_new", False))
+        use_llm = bool(body.get("use_llm", True))
+        job = jobs.start_job("psd_folder_fill", pid,
+                             lambda j: orch.fill_template_folder_project(
+                                 st, folder, job=j, only_new=only_new, use_llm=use_llm))
         return job.to_dict()
 
     @app.get("/api/projects/{pid}/psd/last")
     def psd_last(pid: str):
         st = _store(pid)
-        return {"psd_last": st.kv_get("psd_last")}
+        return {"psd_last": st.kv_get("psd_last"), "psd_batch": st.kv_get("psd_batch")}
 
     @app.get("/api/projects/{pid}/psd/preview")
-    def psd_preview(pid: str):
+    def psd_preview(pid: str, name: str = ""):
         st = _store(pid)
+        base = (st.root / "generated_assets" / "templates").resolve()
+        if name:
+            target = (base / Path(name).name).resolve()
+            if not str(target).startswith(str(base)) or not target.is_file():
+                raise HTTPException(status_code=404, detail="Template preview not found")
+            return FileResponse(target, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
         p = st.root / "generated_assets" / "psd_template_preview.jpg"
         if not p.exists():
             raise HTTPException(status_code=404, detail="No template preview yet")
         return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    # ---- always-live template agent ------------------------------------------------
+    @app.get("/api/projects/{pid}/agent/live")
+    def agent_live_get(pid: str):
+        return orch.live_agent_status(_store(pid))
+
+    @app.post("/api/projects/{pid}/agent/live")
+    def agent_live_set(pid: str, body: dict = Body(default={})):
+        st = _store(pid)
+        enabled = body.get("enabled")
+        folder = body.get("folder")
+        interval = body.get("interval")
+        if body.get("tick"):
+            return orch.run_live_tick(st, force=bool(body.get("force", False)))
+        cfg = orch.set_live_agent(
+            st,
+            enabled=(None if enabled is None else bool(enabled)),
+            folder=(str(folder).strip() if folder is not None else None),
+            interval=interval,
+        )
+        out = orch.live_agent_status(st)
+        out["config"] = cfg
+        return out
 
     @app.post("/api/projects/{pid}/psd/run")
     def psd_run(pid: str):
@@ -533,11 +594,17 @@ def create_app() -> FastAPI:
         return res
 
     @app.get("/api/projects/{pid}/psd/script")
-    def psd_script(pid: str):
+    def psd_script(pid: str, name: str = ""):
         st = _store(pid)
+        root = st.root.resolve()
+        if name:
+            base = (st.root / "photoshop").resolve()
+            target = (base / Path(name).name).resolve()
+            if not str(target).startswith(str(base)) or not target.is_file():
+                raise HTTPException(status_code=404, detail="Script not found")
+            return FileResponse(target, filename=target.name, media_type="text/plain")
         last = st.kv_get("psd_last") or {}
         rel = last.get("jsx") or ""
-        root = st.root.resolve()
         target = (root / rel).resolve()
         if not rel or not str(target).startswith(str(root)) or not target.is_file():
             raise HTTPException(status_code=404, detail="No JSX script yet")
