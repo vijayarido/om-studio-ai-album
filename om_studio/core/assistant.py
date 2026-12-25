@@ -13,6 +13,7 @@ from ..config import load_settings
 from .ai_providers import chat as ai_chat
 from .ai_providers import provider_info
 from .layouts import STYLES
+from .photoshop_skills import PHOTOSHOP_AGENT_SKILLS
 from .voice import detect_lang, parse_command
 
 STYLE_IDS = [s["id"] for s in STYLES]
@@ -21,13 +22,17 @@ ALLOWED_VIEWS = {"dashboard", "auto", "creative", "psd", "library", "templates",
 ALLOWED_FORMATS = ("jpg", "png", "pdf", "psd", "backup")
 ALLOWED_ACTIONS = {"scan", "select", "design", "auto", "suggest_style", "qc", "highlight_couple",
                    "export", "change_style", "next_page", "prev_page", "open_view",
-                   "open_photoshop", "fill_template", "create_project"}
+                   "open_photoshop", "fill_template", "create_project",
+                   "browse_templates", "fill_folder", "agent_live"}
 
 SYSTEM_PROMPT = """You are "Om Assistant", the master wedding-photography art director and controller inside the Windows desktop app "Om Studio AI Album".
 
 Your expertise: Indian wedding photography (haldi, mehndi, sangeet, wedding, reception), album design on 36x12 inch spreads at 300 DPI, composition, face-safe crops, storytelling, print quality, colour, Photoshop PSD templates, photo selection.
 
-You control the whole app. Always answer with ONE JSON object and nothing else:
+You control the whole app: projects, photos, design, QC, exports, PSD template folder browsing, smart template filling and the live agent.
+""" + PHOTOSHOP_AGENT_SKILLS + """
+
+Always answer with ONE JSON object and nothing else:
 {"reply": "<short answer in the user's language>", "actions": [ ... ]}
 
 Allowed actions (use only these):
@@ -43,7 +48,10 @@ Allowed actions (use only these):
 - {"type":"next_page"} or {"type":"prev_page"}
 - {"type":"open_view","view":"dashboard|auto|creative|psd|library|templates|photoshop|agents|browser|export|history|settings|editor"}
 - {"type":"open_photoshop"} open the current spread in Photoshop
-- {"type":"fill_template"} fill the inspected PSD template with selected photos
+- {"type":"fill_template"} smart-fill the last inspected PSD template (photos clipped inside frames, faces safe, frames/clipart stay on top)
+- {"type":"browse_templates","folder":"<PSD template folder path>"} browse the whole template folder and inspect every PSD/PSB inside it
+- {"type":"fill_folder","folder":"<PSD template folder path>"} smart-fill ALL templates in that folder with the client's selected photos
+- {"type":"agent_live","enabled":true|false,"folder":"<folder path>"} turn the always-live template agent on/off; once live it fills new/changed templates by itself
 - {"type":"create_project","name":"<project name>","style":"<style id or null>"}
 
 Style ids: royal_editorial, pastel_minimal, cinematic_split, traditional_floral, pre_wedding_diagonal, editorial_monochrome, romantic_circles, modern_geometric.
@@ -52,6 +60,8 @@ Rules:
 - Reply in the same language as the user (Hindi, Gujarati, English or Hinglish). Keep the reply to 1-3 short sentences.
 - For pure photography or album questions, answer as an expert and return "actions": [].
 - For "make my album", "sab kuch karo", "poora album banao" or similar, use the "auto" action.
+- For PSD template folder work ("template folder browse karo", "saare template bharo", "agent live karo") use browse_templates / fill_folder / agent_live. If the user gives a folder path, pass it; else leave "folder" out.
+- When you plan which photo goes in which frame, think like the album director: match orientation, face count and quality to frame size; never cut faces; never let a photo cover the template's frame or clipart.
 - Combine actions when the user asks for several steps, in the right order.
 - If the user says the photos are in a folder, tell them to set the folder in Dashboard (Photo folder) or use Auto Album.
 - Never invent actions outside the list. Never say work is finished before it runs; say what you are starting.
@@ -123,6 +133,13 @@ def normalize_actions(raw) -> list[dict]:
             if not name:
                 continue
             act["name"] = name
+        if kind in ("browse_templates", "fill_folder", "agent_live"):
+            folder = str(a.get("folder") or "").strip()[:500]
+            if folder:
+                act["folder"] = folder
+        if kind == "agent_live":
+            enabled = a.get("enabled")
+            act["enabled"] = True if enabled in (None, "") else bool(enabled)
         if kind == "export":
             fm = a.get("formats")
             fm = [str(f).lower() for f in (fm if isinstance(fm, list) else []) if str(f).lower() in ALLOWED_FORMATS]
@@ -194,6 +211,13 @@ def _rule_plan(text: str, store, spread_id: int | None) -> tuple[str, list[dict]
         actions = [{"type": "suggest_style"}]
     elif intent == "fill_template":
         actions = [{"type": "fill_template"}]
+    elif intent == "browse_templates":
+        actions = [{"type": "browse_templates", "folder": params.get("folder", "")}]
+    elif intent == "fill_folder":
+        actions = [{"type": "fill_folder", "folder": params.get("folder", "")}]
+    elif intent == "agent_live":
+        actions = [{"type": "agent_live", "enabled": params.get("enabled", True),
+                    "folder": params.get("folder", "")}]
     elif intent == "export":
         actions = [{"type": "export", "formats": params.get("formats") or ["jpg", "pdf", "backup"]}]
     elif intent == "change_style":

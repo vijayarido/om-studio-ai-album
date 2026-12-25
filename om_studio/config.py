@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_NAME = "Om Studio AI Album"
 APP_ID = "om-studio-ai-album"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 # Layout design space. 100 units = 1 inch, tuned for a 36 x 12 in spread.
 UNIT_W = 3600
