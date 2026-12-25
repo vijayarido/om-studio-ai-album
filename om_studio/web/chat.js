@@ -189,7 +189,31 @@ async function chatExecAction(a) {
     const done = await waitChatJob(j.id);
     if (done.status === 'error') throw new Error(done.error || 'Template fill failed');
     await reloadData(); await go('psd');
-    return 'PSD template preview and JSX script are ready.';
+    const r = done.result || {};
+    return `PSD template filled: ${r.placements_count || 0} photo(s) inside their frames, faces cut: ${((r.plan || {}).checks || {}).faces_cut || 0}. Preview + JSX ready.`;
+  }
+  if (a.type === 'browse_templates') {
+    const body = a.folder ? { folder: a.folder } : {};
+    const f = body.folder || (S.project && S.project.template_folder) || '';
+    const r = await api(`/projects/${id}/psd/browse`, { method: 'POST', body: { folder: f } });
+    await reloadData(); await go('psd');
+    return `Template folder browsed: ${r.total} template(s), ${r.placeholders} photo frame(s), ${(r.errors || []).length} failed.`;
+  }
+  if (a.type === 'fill_folder') {
+    const f = a.folder || (S.project && S.project.template_folder) || '';
+    const j = await api(`/projects/${id}/psd/fill-folder`, { method: 'POST', body: { folder: f } });
+    const done = await waitChatJob(j.id);
+    if (done.status === 'error') throw new Error(done.error || 'Folder fill failed');
+    await reloadData(); await go('psd');
+    const r = done.result || {};
+    return `All templates filled: ${r.done}/${r.total} template(s), ${r.failed || 0} failed. Previews and JSX scripts are ready.`;
+  }
+  if (a.type === 'agent_live') {
+    const body = { enabled: a.enabled !== false };
+    if (a.folder) body.folder = a.folder;
+    const r = await api(`/projects/${id}/agent/live`, { method: 'POST', body });
+    await reloadData(); if (S.view === 'psd') await go('psd');
+    return r.enabled ? `Smart agent is LIVE on ${r.folder}. New or changed templates will be filled automatically.` : 'Smart agent live mode is off.';
   }
   throw new Error('Unknown action: ' + a.type);
 }
