@@ -294,21 +294,87 @@ def _make_background(style: dict, sx: float, sy: float, b: float, ppu: float) ->
     return _paint_decor(base, style, sx, sy, b, ppu)
 
 
-def _draw_scrim(graphics: Image.Image, box_px, direction: str, strength: float) -> None:
-    W, H = graphics.size
+def _scrim_layer(box_px, direction: str, strength: float, W: int, H: int):
+    """Gradient shade behind the title as its own editable PSD layer."""
     x0, y0, x1, y1 = [int(round(v)) for v in box_px]
     x0, y0 = max(0, x0), max(0, y0)
     x1, y1 = min(W, x1), min(H, y1)
     w, h = x1 - x0, y1 - y0
     if w <= 1 or h <= 1:
-        return
+        return None
     if direction == "top":
         t = np.linspace(strength, 0.0, h, dtype=np.float32)
     else:
         t = np.linspace(0.0, strength, h, dtype=np.float32)
     rgba = np.zeros((h, w, 4), dtype=np.uint8)
     rgba[..., 3] = (t[:, None] * 255).astype(np.uint8)
-    graphics.alpha_composite(Image.fromarray(rgba, "RGBA"), (x0, y0))
+    return {"name": "Scrim - Title Shade", "left": x0, "top": y0,
+            "image": Image.fromarray(rgba, "RGBA"), "group": "Overlays"}
+
+
+def _placeholder_layer(i: int, x0: int, y0: int, bw: int, bh: int, radius_px: float,
+                       pal: dict, line_w: int) -> dict:
+    """Empty photo slot box with a PHOTO label as its own layer."""
+    im = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, 0, bw - 1, bh - 1], radius=int(radius_px),
+                        fill=(0, 0, 0, 70), outline=_rgb(pal["accent"], 200), width=line_w)
+    fs = max(12, int(min(bw, bh) * 0.08))
+    _draw_text(d, "PHOTO", bw / 2.0, bh / 2.0, "mm", "sans", fs,
+               _rgb(pal["muted"], 210), bw * 0.8)
+    return {"name": f"Frame {i + 1:02d} - Empty Photo Slot", "left": x0, "top": y0,
+            "image": im, "group": "Overlays"}
+
+
+def _frame_layer(i: int, x0: int, y0: int, x1: int, y1: int, slot: dict,
+                 radius_px: float, cut_px: float, color, line_w: int, W: int, H: int):
+    """Slot outline / frame stroke as its own editable layer."""
+    pad = int(line_w) + 3
+    l = max(0, x0 - pad)
+    t = max(0, y0 - pad)
+    r = min(W, x1 + pad)
+    b = min(H, y1 + pad)
+    if r - l < 1 or b - t < 1:
+        return None
+    im = Image.new("RGBA", (r - l, b - t), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    _shape_outline(d, (x0 - l, y0 - t, x1 - l, y1 - t), slot, radius_px, cut_px, color, line_w)
+    return {"name": f"Frame {i + 1:02d}", "left": l, "top": t, "image": im, "group": "Overlays"}
+
+
+def _text_layer(text: str, x: float, y: float, anchor: str, font_kind: str,
+                size_px: float, color, max_w_px: float, name: str = "Text",
+                W: int | None = None, H: int | None = None):
+    """Draw one line of text on its own transparent layer (cropped to the ink).
+
+    Uses the same shrink-to-fit rule as before. The layer name stores the text
+    so it is easy to find in the Photoshop Layers panel.
+    """
+    if not text:
+        return None
+    size = max(8, int(round(size_px)))
+    font = get_font(font_kind, size)
+    text = str(text)
+    probe = ImageDraw.Draw(Image.new("L", (1, 1)))
+    while size > 9:
+        if probe.textlength(text, font=font) <= max_w_px:
+            break
+        size = int(size * 0.94)
+        font = get_font(font_kind, size)
+    bbox = probe.textbbox((x, y), text, font=font, anchor=anchor)
+    l = int(math.floor(bbox[0])) - 2
+    t = int(math.floor(bbox[1])) - 2
+    r = int(math.ceil(bbox[2])) + 2
+    b = int(math.ceil(bbox[3])) + 2
+    if W is not None:
+        l, t = max(0, l), max(0, t)
+        r, b = min(int(W), r), min(int(H), b)
+    if r - l < 1 or b - t < 1:
+        return None
+    im = Image.new("RGBA", (r - l, b - t), (0, 0, 0, 0))
+    ImageDraw.Draw(im).text((x - l, y - t), text, font=font, fill=color, anchor=anchor)
+    return {"name": (name or f"Text - {text}")[:60], "left": l, "top": t, "image": im,
+            "group": "Text", "font_size": size}
 
 
 def _draw_text(draw: ImageDraw.ImageDraw, text: str, x: float, y: float, anchor: str, font_kind: str,
@@ -347,14 +413,13 @@ def render_layers(album: dict, style: dict, spread: dict, photos: dict[int, dict
     base = _make_background(style, sx, sy, b, ppu)
     if base.size != (W, H):
         base = base.resize((W, H), Image.LANCZOS)
-    graphics = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(graphics)
     pal = style["palette"]
     treatment = style.get("treatment", {})
     mono = bool(treatment.get("monochrome"))
     slots = style["slots"]
     placements = spread.get("slots") or []
     photo_layers: list[dict] = []
+    overlay_layers: list[dict] = []
 
     def X(u):
         return (u * sx + b) * ppu
@@ -362,12 +427,18 @@ def render_layers(album: dict, style: dict, spread: dict, photos: dict[int, dict
     def Y(v):
         return (v * sy + b) * ppu
 
-    # Optional scrim behind title (drawn on the top overlay, above photos).
+    # Optional scrim behind title (over the photos, under frames and text).
     scrim = style.get("scrim")
     if scrim:
-        _draw_scrim(graphics, (X(scrim["x"]), Y(scrim["y"]),
-                               X(scrim["x"] + scrim["w"]), Y(scrim["y"] + scrim["h"])),
-                    scrim.get("direction", "bottom"), float(scrim.get("strength", 0.8)))
+        layer = _scrim_layer((X(scrim["x"]), Y(scrim["y"]),
+                              X(scrim["x"] + scrim["w"]), Y(scrim["y"] + scrim["h"])),
+                             scrim.get("direction", "bottom"),
+                             float(scrim.get("strength", 0.8)), W, H)
+        if layer:
+            overlay_layers.append(layer)
+
+    def frame_width():
+        return max(1, int(round(5 * min(sx, sy) * ppu)))
 
     for i, slot in enumerate(slots):
         box = (X(slot["x"]), Y(slot["y"]), X(slot["x"] + slot["w"]), Y(slot["y"] + slot["h"]))
@@ -394,22 +465,22 @@ def render_layers(album: dict, style: dict, spread: dict, photos: dict[int, dict
                 rgba.putalpha(mask)
                 pname = (photo or {}).get("filename") or f"Photo {i + 1}"
                 photo_layers.append({"name": f"Photo {i + 1:02d} - {pname}"[:60],
-                                     "left": x0, "top": y0, "image": rgba})
+                                     "left": x0, "top": y0, "image": rgba,
+                                     "group": "Photos"})
             except Exception:
                 path = None
         if not path:
-            # Empty placeholder: subtle outlined box with a label.
-            gd.rounded_rectangle([x0, y0, x0 + bw - 1, y0 + bh - 1], radius=int(radius_px),
-                                 fill=(0, 0, 0, 70), outline=_rgb(pal["accent"], 200),
-                                 width=max(1, int(round(4 * min(sx, sy) * ppu))))
-            fs = max(12, int(min(bw, bh) * 0.08))
-            _draw_text(gd, "PHOTO", x0 + bw / 2.0, y0 + bh / 2.0, "mm", "sans", fs,
-                       _rgb(pal["muted"], 210), bw * 0.8)
+            # Empty placeholder: subtle outlined box with a label (own layer).
+            overlay_layers.append(_placeholder_layer(
+                i, x0, y0, bw, bh, radius_px, pal,
+                max(1, int(round(4 * min(sx, sy) * ppu)))))
         if slot.get("frame"):
-            _shape_outline(gd, box, slot, radius_px, cut_px, _rgb(pal["accent"], 235),
-                           max(1, int(round(5 * min(sx, sy) * ppu))))
+            layer = _frame_layer(i, x0, y0, x0 + bw, y0 + bh, slot, radius_px, cut_px,
+                                 _rgb(pal["accent"], 235), frame_width(), W, H)
+            if layer:
+                overlay_layers.append(layer)
 
-    # Titles (drawn above scrim and photos).
+    # Titles: one layer for the title, one for the subtitle (above scrim and photos).
     title_cfg = style.get("title") or {}
     title = str(spread.get("title") or "").strip()
     subtitle = str(spread.get("subtitle") or "").strip()
@@ -420,13 +491,25 @@ def render_layers(album: dict, style: dict, spread: dict, photos: dict[int, dict
         max_w = float(title_cfg.get("max_w", 1400)) * sx * ppu
         tx, ty = X(title_cfg.get("x", 100)), Y(title_cfg.get("y", 900))
         anchor = title_cfg.get("anchor", "la")
-        used_px = _draw_text(gd, title, tx, ty, anchor, font_kind, t_size_units * sy * ppu, color, max_w)
+        title_layer = _text_layer(title, tx, ty, anchor, font_kind, t_size_units * sy * ppu,
+                                  color, max_w, name=f"Title - {title}", W=W, H=H)
+        used_px = 0.0
+        if title_layer:
+            overlay_layers.append(title_layer)
+            used_px = float(title_layer.get("font_size") or 0)
         sub_units = float(title_cfg.get("subtitle_size", 34))
         if subtitle:
             gap_units = max(t_size_units * 1.16, (used_px / (sy * ppu)) * 1.2) if title else 0.0
             sub_y = Y(title_cfg.get("y", 900) + gap_units)
-            _draw_text(gd, subtitle, tx, sub_y, anchor, "sans", sub_units * sy * ppu,
-                       _rgb(pal["muted"], 245), max_w)
+            sub_layer = _text_layer(subtitle, tx, sub_y, anchor, "sans", sub_units * sy * ppu,
+                                    _rgb(pal["muted"], 245), max_w,
+                                    name=f"Subtitle - {subtitle}", W=W, H=H)
+            if sub_layer:
+                overlay_layers.append(sub_layer)
+
+    graphics = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    for layer in overlay_layers:
+        graphics.alpha_composite(layer["image"], (layer["left"], layer["top"]))
 
     final = base.convert("RGBA")
     for layer in photo_layers:
@@ -436,6 +519,7 @@ def render_layers(album: dict, style: dict, spread: dict, photos: dict[int, dict
         "size": (W, H),
         "base": base,
         "photos": photo_layers,
+        "overlays": overlay_layers,
         "graphics": graphics,
         "final": final.convert("RGB"),
     }
