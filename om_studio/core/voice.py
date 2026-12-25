@@ -160,6 +160,38 @@ def parse_command(text: str) -> dict:
                                 "ઠીક છે, તમારા ફોટો માટે શ્રેષ્ઠ સ્ટાઇલ સૂચવું છું.",
                                 "Suggesting the best style for your photos.")}
 
+    # Folder path in the command (for example C:\\Templates or /home/me/psd)
+    _path_m = re.search(r"([A-Za-z]:[\\/][^\n\"']+|/(?:[\w .-]+/)+[\w .-]*)", raw)
+    if _path_m:
+        params["folder"] = _path_m.group(1).strip().rstrip(".,।")
+
+    # PSD template folder browsing (whole folder, all templates)
+    if (_has(t, ("template folder", "psd folder", "psd फोल्डर", "टेम्पलेट फोल्डर", "टेम्पलेट फ़ोल्डर", "ટેમ્પલેટ ફોલ્ડર"))
+            and _has(t, ("browse", "dekho", "dekh", "scan", "load", "dikhao", "ब्राउज़", "देखो", "देख", "खोलो", "સ્કેન", "બ્રાઉઝ", "જુઓ"))) \
+            or (_has(t, ("template", "टेम्पलेट", "ટેમ્પલેટ")) and "folder" in t
+                and _has(t, ("browse", "dekho", "scan", "load", "browse", "ब्राउज़", "देखो", "સ્કેન"))):
+        return {"intent": "browse_templates", "params": params, "lang": lang,
+                "reply": _reply(lang, "ठीक है, PSD टेम्पलेट फोल्डर ब्राउज़ करके सारे टेम्पलेट देख रहा हूँ।",
+                                "ઠીક છે, PSD ટેમ્પલેટ ફોલ્ડર બ્રાઉઝ કરીને બધા ટેમ્પલેટ જોઈ રહ્યો છું.",
+                                "Browsing the PSD template folder and inspecting every template.")}
+
+    # Live agent (always on)
+    if _has(t, ("live", "लाइव", "લાઇવ", "हमेशा चालू", "auto agent", "agent live", "live karo", "live करो", "live કરો", "live mode")):
+        off = _has(t, ("band", "off", "stop", "बंद", "બંધ", "रोको", "બંધ કરો"))
+        params["enabled"] = not off
+        return {"intent": "agent_live", "params": params, "lang": lang,
+                "reply": _reply(lang, "ठीक है, स्मार्ट एजेंट को बंद कर रहा हूँ।" if off else "ठीक है, स्मार्ट एजेंट लाइव है। अब जो भी टेम्पलेट फोल्डर में आएगा, वो अपने आप भर देगा।",
+                                "ઠીક છે, સ્માર્ટ એજન્ટ બંધ કરું છું." if off else "ઠીક છે, સ્માર્ટ એજન્ટ લાઇવ છે. હવે ફોલ્ડરમાં આવતું દરેક ટેમ્પલેટ જાતે ભરાઈ જશે.",
+                                "Turning the smart agent off." if off else "The smart agent is live now. New templates in the folder will be filled automatically.")}
+
+    # Fill all templates in the folder
+    if (_has(t, ("all template", "all the template", "saare template", "sare template", "sab template", "poora folder", "pura folder", "saare psd", "सारे टेम्पलेट", "सभी टेम्पलेट", "पूरा फोल्डर", "બધા ટેમ્પલેટ", "આખું ફોલ્ડર"))
+            and _has(t, ("bhar", "fill", "भर", "ભર"))):
+        return {"intent": "fill_folder", "params": params, "lang": lang,
+                "reply": _reply(lang, "ठीक है, फोल्डर के सारे टेम्पलेट में स्मार्ट तरीके से फोटो भर रहा हूँ।",
+                                "ઠીક છે, ફોલ્ડરના બધા ટેમ્પલેટમાં સ્માર્ટ રીતે ફોટો ભરું છું.",
+                                "Smart-filling every template in the folder with the client photos.")}
+
     # Fill PSD template
     if _has(t, ("template fill", "psd fill", "fill template", "fill the template", "template bharo", "टेम्पलेट भरो", "टेम्पलेट भर", "ટેમ્પલેટ ભરો", "ટેમ્પલેટ ભર")):
         return {"intent": "fill_template", "params": params, "lang": lang,
@@ -169,7 +201,7 @@ def parse_command(text: str) -> dict:
 
     # Change background / style of the current spread
     style_hit = _style_in(t)
-    if (_has(t, ("background", "बैकग्राउंड", "बैकग्राउन्ड", "બેકગ્રાઉન્ડ", "style", "स्टाइल", "स्टाइल", "સ્ટાઇલ", "थीम", "स्टाइल"))
+    if (_has(t, ("background", "बैकग्राउंड", "बैकग्राउन्ड", "બેકગ્રાઉન્ડ", "style", "स्टाइल", "સ્ટાઇલ", "थीम"))
             and _has(t, _CHANGE_WORDS)):
         if style_hit:
             params["style"] = style_hit
