@@ -1,446 +1,439 @@
-/* ---------- PSD template filler ---------- */
-VIEWS.psd = async () => {
-  const p = S.project; if (!p) return noProjectView();
-  const last = p.psd_last;
-  const tpls = (p.templates || []).map((tp) => `<div class="list-row"><span><b>${esc(tp.filename)}</b><div class="muted small wrap">${esc(tp.path)}</div></span><span class="badge">${tp.placeholders ? tp.placeholders.length : 0} placeholders · ${tp.width}×${tp.height}</span></div>`).join('');
-  $('#view').innerHTML = `
-  <div class="page-head"><div><h2>PSD Template Filler</h2><p class="muted">Works with real PSD/PSB templates. Placeholders are Smart Object layers or layers named like Photo 1 / Image 1.</p></div></div>
-  <div class="grid-2">
-    <section class="card"><div class="card-head"><h3>Template</h3></div>
-      <label>PSD/PSB path<div class="input-row"><input id="psdPath" placeholder="C:\\Templates\\royal_12x36.psd"><button class="btn small" id="psdBrowse">${esc(t('browse'))}</button></div></label>
-      <div class="row" style="margin:10px 0"><input type="file" id="psdFile" accept=".psd,.psb"><button class="btn small" id="psdUploadBtn">Upload</button></div>
-      <div class="row"><button class="btn primary" id="psdInspect">Inspect Template</button></div>
-      <div id="psdInfo" style="margin-top:12px">${tpls || '<span class="muted small">No templates inspected yet for this project.</span>'}</div>
-      <div class="row" style="margin-top:10px"><button class="btn" id="psdFill" ${tpls ? '' : 'disabled'}>Fill with Selected Photos</button></div>
-      <div class="muted small" style="margin-top:6px">Uses selected photos (or all photos if none selected).</div>
-      <div class="job-panel"><div class="job-bar"><i style="width:0%"></i></div><div class="job-msg muted small">Idle</div><div class="job-log small"></div></div>
+/* Om Studio — view modules (album, photos, spreads, style, events, proofing, export, psd, settings, agents, ai) */
+window.VIEWS = window.VIEWS || {};
+
+/* Shared inline SVG placeholder for failed preview images (never echoes src). */
+const _FALLBACK_IMG = 'data:image/svg+xml;base64,' +
+  btoa('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="140"><rect width="400" height="140" fill="#1a1a22"/><text x="200" y="76" fill="#5a5a6e" font-family="sans-serif" font-size="15" text-anchor="middle">Preview nahi bana</text></svg>');
+
+window.addEventListener('error', (e) => {
+  const t = e.target;
+  if (t && t.tagName === 'IMG' && !t.dataset.fbk) { t.dataset.fbk = '1'; t.src = _FALLBACK_IMG; }
+}, true);
+
+VIES.album = async function (el) {
+  const styles = (await API.get('/api/styles')).styles;
+  const s = window.STATE.settings || (await API.get('/api/settings'));
+  window.STATE.settings = s;
+  const al = s.default_album || {};
+  el.innerHTML = `
+  <div class="grid two">
+    <section class="card">
+      <h3>👰 नया एल्बम</h3>
+      <label>Album ka naam<input id="npName" placeholder="Sharma Wedding 2026"></label>
+      <label>Photo folder (originals)<div class="row"><input id="npSrc" placeholder="D:\\Weddings\\Sharma\\Photos"><button class="btn sm" onclick="pickFolder('npSrc')">Browse</button></div></label>
+      <div class="row two">
+        <label>Style<select id="npStyle">${styles.map(x => `<option value="${x.id}">${x.emoji} ${x.name}</option>`).join('')}</select></label>
+        <label>Target photos<input id="npTarget" type="number" min="1" value="0" placeholder="Auto"></label>
+      </div>
+      <div class="row three">
+        <label>Width (in)<input id="npW" type="number" step="0.5" value="${al.width_in ?? 36}"></label>
+        <label>Height (in)<input id="npH" type="number" step="0.5" value="${al.height_in ?? 12}"></label>
+        <label>DPI<input id="npDpi" type="number" value="${al.dpi ?? 300}"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="npCopy" ${s.copy_originals ? 'checked' : ''}> Original photos ko project folder me copy karo (default OFF — originals kabhi nahi badalte)</label>
+      <button class="btn primary" id="npCreate" onclick="createProject()">🚀 Create Album (AI Auto)</button>
+      <div class="muted small">Create karte hi scan → AI analysis → best photos → 8-style smart design sab automatic chalega.</div>
     </section>
-    <section class="card"><div class="card-head"><h3>Result</h3>${last ? `<a class="btn small" href="/api/projects/${S.projectId}/psd/script" download>Download JSX script</a>` : ''}</div>
-      ${last ? `<img class="psd-preview" src="/api/projects/${S.projectId}/psd/preview?t=${Date.now()}" alt="Template fill preview">
-        <div class="muted small">This preview is flat (preview only). For a real editable PSD, run the generated JSX in Photoshop: <b class="wrap">${esc(last.jsx)}</b> → output <b class="wrap">${esc(last.photoshop_output)}</b>.</div>
-        <div class="row" style="margin-top:10px"><button class="btn" id="psdRun">▶ Run in Photoshop (beta)</button></div>`
-        : '<div class="muted small">Inspect a template, then fill it. A flattened preview and a generated ExtendScript for Photoshop 2023 appear here.</div>'}
-    </section></div>`;
-  $('#psdBrowse').addEventListener('click', async () => {
-    try { const res = await api('/dialog/pick?kind=psd'); if (res.path) $('#psdPath').value = res.path; else if (res.error) toast(res.error, 'error'); } catch (e) { toast(e.message, 'error'); }
-  });
-  $('#psdInspect').addEventListener('click', async () => {
-    const path = $('#psdPath').value.trim(); if (!path) { toast('Enter or choose a PSD/PSB path.', 'error'); return; }
-    const btn = $('#psdInspect'); btn.disabled = true;
-    try {
-      const tpl = await api(`/projects/${S.projectId}/psd/inspect`, { method: 'POST', body: { path } });
-      await reloadData();
-      toast(`Template inspected: ${tpl.placeholder_count} placeholder(s), ${tpl.layer_count} layers`);
-      go('psd');
-    } catch (e) { btn.disabled = false; toast(e.message, 'error'); }
-  });
-  $('#psdUploadBtn').addEventListener('click', async () => {
-    const f = $('#psdFile').files && $('#psdFile').files[0]; if (!f) { toast('Choose a .psd or .psb file first.', 'error'); return; }
-    const fd = new FormData(); fd.append('file', f);
-    try {
-      const tpl = await api(`/projects/${S.projectId}/psd/upload`, { method: 'POST', body: fd });
-      await reloadData();
-      toast(`Uploaded and inspected: ${tpl.placeholder_count} placeholder(s)`);
-      go('psd');
-    } catch (e) { toast(e.message, 'error'); }
-  });
-  $('#psdFill').addEventListener('click', () => {
-    stopJobWatch();
-    const btn = $('#psdFill'); btn.disabled = true;
-    api(`/projects/${S.projectId}/psd/fill`, { method: 'POST', body: {} }).then((j) => {
-      toast('Filling template…');
-      watchJob(j.id, async (done) => { await reloadData(); if (done.status === 'done') toast('Template preview and JSX script are ready'); go('psd'); });
-    }).catch((e) => { btn.disabled = false; toast(e.message, 'error'); });
-  });
-  if ($('#psdRun')) $('#psdRun').addEventListener('click', async () => {
-    try { const res = await api(`/projects/${S.projectId}/psd/run`, { method: 'POST', body: {} }); toast('Photoshop started with the fill script'); }
-    catch (e) { toast(e.message, 'error'); }
-  });
-};
-
-/* ---------- template library ---------- */
-VIEWS.templates = async () => {
-  const p = S.project; if (!p) return noProjectView();
-  const rows = (p.templates || []).map((tp) => `<section class="card"><div class="card-head"><h3>${esc(tp.filename)}</h3><span class="badge">${tp.width} × ${tp.height} px</span></div>
-    <div class="kv"><span>Path</span><b class="wrap">${esc(tp.path)}</b></div>
-    <div class="kv"><span>Layers</span><b>${tp.layer_count}</b></div>
-    <div class="kv"><span>Inspected</span><b>${esc(fmtTime(tp.inspected_at))}</b></div>
-    <div style="margin-top:8px">${(tp.placeholders || []).map((ph) => `<div class="list-row"><span>${esc(ph.label || ph.name)}</span><span class="badge">${esc(ph.kind)} · ${ph.bbox[2] - ph.bbox[0]}×${ph.bbox[3] - ph.bbox[1]}</span></div>`).join('') || '<span class="muted small">No placeholders found in this template.</span>'}</div>
-  </section>`).join('');
-  $('#view').innerHTML = `<div class="page-head"><div><h2>Template Library</h2><p class="muted">PSD/PSB templates inspected for this project.</p></div><button class="btn primary" onclick="go('psd')">Inspect a Template</button></div>${rows || '<div class="empty"><p class="muted">No templates yet. Go to PSD Template Filler to inspect one.</p></div>'}`;
-};
-
-/* ---------- Photoshop integration ---------- */
-VIEWS.photoshop = async () => {
-  const p = S.project; if (!p) return noProjectView();
-  const info = await api('/photoshop/status');
-  $('#view').innerHTML = `
-  <div class="page-head"><div><h2>Photoshop Integration</h2><p class="muted">Photoshop 2023 automation uses ExtendScript (JSX). This bridge is beta: it runs on Windows and has not been tested with a real Photoshop installation by the developer.</p></div></div>
-  <section class="card"><div class="card-head"><h3>Photoshop status</h3><span class="badge ${info.found ? 'ok' : 'warn'}">${info.found ? 'found' : 'not found'}</span></div>
-    ${info.found ? `<div class="kv"><span>Path</span><b class="wrap">${esc(info.path)}</b></div><div class="kv"><span>Version</span><b>${esc(info.version || '—')}</b></div>` : `<div class="muted">${esc(info.note || 'Photoshop.exe was not found on this PC.')}</div>`}
-    <div class="muted small" style="margin-top:8px">Set your Photoshop.exe path in Settings if it is installed in a custom folder. Genuine PSD templates are inspected with psd-tools; layered PSD export works even without Photoshop.</div>
-  </section>
-  <section class="card"><div class="card-head"><h3>Open a spread in Photoshop</h3></div>
-    ${S.spreads.length ? `<div class="row wrap"><select id="psSpread">${S.spreads.map((sp, i) => `<option value="${sp.id}">Spread ${i + 1} — ${esc(sp.style)}</option>`).join('')}</select><button class="btn primary" id="psOpen">Open in Photoshop</button></div>
-    <div class="muted small" style="margin-top:8px">The spread is exported as a layered PSD into the project's photoshop/ folder first, then opened at ${p.album.dpi} DPI.</div>` : '<div class="muted small">Generate a design first.</div>'}
-  </section>`;
-  if ($('#psOpen')) $('#psOpen').addEventListener('click', async () => {
-    const btn = $('#psOpen'); btn.disabled = true; toast('Rendering layered PSD…');
-    try {
-      const res = await api(`/projects/${S.projectId}/photoshop/open-spread`, { method: 'POST', body: { spread_id: Number($('#psSpread').value) } });
-      if (res.started) toast('Photoshop is opening ' + (res.psd || 'the PSD')); else toast(res.error || 'Photoshop not started', 'error');
-      await reloadData();
-    } catch (e) { toast(e.message, 'error'); }
-    btn.disabled = false;
-  });
-};
-
-/* ---------- agent control center ---------- */
-VIEWS.agents = async () => {
-  const p = S.project; if (!p) return noProjectView();
-  const a = await api(`/projects/${S.projectId}/agents`);
-  const selStyle = (p.design && p.design.style) || p.style;
-  $('#view').innerHTML = `
-  <div class="page-head"><div><h2>AI Agent Control Center</h2><p class="muted">11 specialist agents work through one orchestrator. Every action is logged in the project database.</p></div><button class="btn" id="agRefresh">${esc(t('refresh'))}</button></div>
-  <section class="card"><div class="card-head"><h3>Full Auto Pipeline</h3></div>
-    <div class="row wrap"><label class="inline">Target photos <input id="agTarget" type="number" min="1" placeholder="Auto" style="width:110px"></label>
-      <label class="inline">Style <select id="agStyle">${styleOptions(selStyle)}</select></label>
-      <button class="btn primary" id="agRun">Run Full Auto Pipeline</button></div>
-    <div class="muted small" style="margin-top:6px">Scan (if needed) → select → design → quality control. The editor opens when it finishes.</div>
-    <div class="job-panel"><div class="job-bar"><i style="width:0%"></i></div><div class="job-msg muted small">Idle</div><div class="job-log small"></div></div>
-  </section>
-  <section class="card"><div class="card-head"><h3>${esc(t('ai_assistant'))}</h3></div>
-    <div class="row wrap"><input id="agVoice" class="grow" placeholder="e.g. 'Is wedding ki best 200 photos select karo' / 'Royal theme mein album banao' / 'Complete album export karo'" autocomplete="off"><button class="btn" id="agSend">${esc(t('send'))}</button><button class="btn" id="agMic">🎙</button></div>
-    <div id="agReply" class="muted small" style="margin-top:8px">${esc(S.lastVoiceReply || 'Commands in Hindi, Gujarati and English are supported. Voice recognition works in Edge/Chrome; typed commands always work.')}</div>
-  </section>
-  <div class="agent-grid">${(a.agents || []).map((ag) => `<div class="agent-card"><div class="row-between"><b>${esc(ag.name)}</b><span class="badge ${ag.status === 'ok' ? 'ok' : ag.status === 'error' ? 'err' : ag.status === 'warn' ? 'warn' : ''}">${esc(ag.status)}</span></div><div class="muted small">${esc(ag.desc)}</div>${ag.last_detail ? `<div class="agent-log small">${esc(ag.last_action)}: ${esc(ag.last_detail)}</div>` : ''}</div>`).join('')}</div>
-  <section class="card"><div class="card-head"><h3>Activity Log</h3></div><div class="scroll-box">${(a.logs || []).map((l) => `<div class="log-line small"><span class="muted">${esc(fmtTime(l.ts).slice(11))}</span> <b>${esc(l.agent)}</b> <span class="badge ${l.status === 'ok' ? 'ok' : l.status === 'error' ? 'err' : 'warn'}">${esc(l.status)}</span> ${esc(l.detail)}</div>`).join('') || '<div class="muted small">No agent activity yet.</div>'}</div></section>`;
-  $('#agRefresh').addEventListener('click', () => go('agents'));
-  $('#agRun').addEventListener('click', () => {
-    stopJobWatch();
-    const btn = $('#agRun'); btn.disabled = true;
-    const body = { style: $('#agStyle').value }; const target = $('#agTarget').value.trim(); if (target) body.target = Number(target);
-    api(`/projects/${S.projectId}/auto`, { method: 'POST', body }).then((j) => {
-      watchJob(j.id, async (done) => {
-        await reloadData();
-        btn.disabled = false;
-        if (done.status === 'done') { S.spreadIdx = 0; S.selectedSlot = null; S.spreadDetail = null; S.undo = []; S.redo = []; toast('Pipeline finished: ' + done.result.project.stats.spreads + ' spreads'); go('editor'); }
-        else go('agents');
-      });
-    }).catch((e) => { btn.disabled = false; toast(e.message, 'error'); });
-  });
-  const sendCmd = async () => { const inp = $('#agVoice'); const text = inp.value.trim(); if (!text) return; inp.value = ''; $('#agReply').textContent = 'Working…'; await runVoiceCommand(text); const rep = $('#agReply'); if (rep && $('#voiceStatus')) rep.textContent = $('#voiceStatus').textContent; };
-  $('#agSend').addEventListener('click', sendCmd);
-  $('#agVoice').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendCmd(); });
-  $('#agMic').addEventListener('click', () => { $('#voiceBar').classList.remove('hidden'); startVoice(); });
-};
-
-/* ---------- browser agent ---------- */
-VIEWS.browser = async () => {
-  const p = S.project; if (!p) return noProjectView();
-  let status = { connected: false, note: '' };
-  try { status = await api('/browser/status'); } catch (_) { /* ignore */ }
-  $('#view').innerHTML = `
-  <div class="page-head"><div><h2>Browser Agent</h2><p class="muted">Researches wedding album design references through a browser you start with remote debugging. It never uploads, publishes, purchases or downloads files.</p></div></div>
-  <section class="card"><div class="card-head"><h3>Connection</h3><span class="badge ${status.connected ? 'ok' : 'warn'}">${status.connected ? 'connected' : 'not connected'}</span></div>
-    <div class="muted small">${esc(status.note || '')}</div>
-    <div class="row wrap" style="margin-top:10px"><input id="cdpUrl" class="grow" value="${esc(S.settings.browser_cdp_url || '')}" placeholder="http://127.0.0.1:9222"><button class="btn small" id="cdpSave">Save URL</button><button class="btn small" id="cdpTest">Test</button></div>
-    <details class="small muted"><summary>How to start Edge with remote debugging</summary><pre>msedge.exe --remote-debugging-port=9222 --user-data-dir=C:\\temp\\edge-cdp</pre></details>
-  </section>
-  <section class="card"><div class="card-head"><h3>Research</h3></div>
-    <div class="row wrap"><input id="brQuery" class="grow" placeholder="e.g. royal wedding album spread ideas"><button class="btn primary" id="brGo">Research</button></div>
-    <div id="brOut" class="muted small" style="margin-top:10px">Results appear here.</div>
-  </section>`;
-  const testCdp = async () => {
-    const url = $('#cdpUrl').value.trim();
-    try {
-      const st = await api('/browser/status' + (url ? '?cdp_url=' + encodeURIComponent(url) : ''));
-      toast(st.connected ? 'Browser connected: ' + (st.browser || st.url) : (st.note || 'Not connected'), st.connected ? 'ok' : 'error');
-      if (st.connected) go('browser');
-    } catch (e) { toast(e.message, 'error'); }
+    <section class="card">
+      <h3>📁 Aapke albums</h3>
+      <div id="npList"><div class="muted">Loading...</div></div>
+    </section>
+  </div>`;
+  if (!el.dataset.bound) {
+    el.dataset.bound = '1';
+    el.addEventListener('change', async (ev) => {
+      const t = ev.target.id;
+      if (!['npW', 'npH', 'npDpi', 'npCopy'].includes(t)) return;
+      const set = window.STATE.settings || {};
+      if (t === 'npCopy') set.copy_originals = ev.target.checked;
+      else {
+        set.default_album = set.default_album || {};
+        const key = { npW: 'width_in', npH: 'height_in', npDpi: 'dpi' }[t];
+        set.default_album[key] = Number(ev.target.value);
+      }
+      try { await API.put('/api/settings', set); } catch (e) { toast(e.message, 'err'); }
+    });
+  }
+  const refresh = async () => {
+    const list = await API.get('/api/projects');
+    const box = document.getElementById('npList');
+    if (!box) return;
+    if (!list.projects.length) { box.innerHTML = '<div class="muted">Abhi koi album nahi. Left me naam aur folder daal ke banao.</div>'; return; }
+    box.innerHTML = list.projects.map(p => `
+      <div class="list-row">
+        <div><b>${esc(p.name)}</b> <span class="pill">${esc(p.style)}</span>
+          <div class="muted small">${p.stats.photos} photos · ${p.stats.selected} selected · ${p.stats.spreads} spreads · ${p.analyzed ? 'analyzed' : 'not analyzed'}</div></div>
+        <div class="row">
+          <button class="btn sm primary" onclick="openProject('${p.id}')">Open</button>
+          <button class="btn sm danger" onclick="deleteProject('${p.id}','${esc(p.name)}')">Del</button>
+        </div>
+      </div>`).join('');
   };
-  $('#cdpSave').addEventListener('click', async () => {
-    try {
-      S.settings = await api('/settings', { method: 'PUT', body: { browser_cdp_url: $('#cdpUrl').value.trim() } });
-      toast(t('save') + ' ✓'); await testCdp();
-    } catch (e) { toast(e.message, 'error'); }
-  });
-  $('#cdpTest').addEventListener('click', testCdp);
-  $('#brGo').addEventListener('click', async () => {
-    const query = $('#brQuery').value.trim(); if (!query) { toast('Enter a research query.', 'error'); return; }
-    const out = $('#brOut'); out.textContent = 'Researching…';
-    const btn = $('#brGo'); btn.disabled = true;
-    try {
-      const res = await api('/browser/research', { method: 'POST', body: { query } });
-      const items = (res.results || []).map((r) => `<div class="list-row"><span><a href="${esc(r.url)}" target="_blank" rel="noopener" style="color:var(--gold2)">${esc(r.title || r.url)}</a><div class="muted small">${esc(r.snippet || '')}</div></span></div>`).join('');
-      out.innerHTML = `<div class="muted small" style="margin-bottom:6px">Page: ${esc(res.title || '')}</div>` + (items || '<div class="muted">No result list was extracted. Page text:</div><div class="small">' + esc(res.text || '') + '</div>');
-    } catch (e) { out.textContent = e.message; toast(e.message, 'error'); }
-    btn.disabled = false;
+  refresh().catch(e => { const box = document.getElementById('npList'); if (box) box.innerHTML = `<div class="err">${esc(e.message)}</div>`; });
+};
+
+VIES.photos = async function (el) {
+  const s = appState();
+  if (!s.project) return needProject(el);
+  el.innerHTML = `
+  <div class="grid two">
+    <section class="card">
+      <h3>📁 Photo folder</h3>
+      <div class="row"><input id="phSrc" value="${esc(s.project.source_dir || '')}" placeholder="D:\\Weddings\\Photos"><button class="btn sm" onclick="pickFolder('phSrc')">Browse</button></div>
+      <div class="row">
+        <button class="btn" onclick="scanPhotos(false)">🔍 Rescan</button>
+        <label class="check"><input type="checkbox" id="phForce"> Force full re-analysis</label>
+      </div>
+      <div class="row">
+        <label>Target photos<input id="phTarget" type="number" min="1" value="${albumPhotoTarget(s.project.album)}"></label>
+        <button class="btn primary" onclick="autoPipeline()">✨ Auto (scan+select+design)</button>
+      </div>
+      <div class="muted small">Scan, select, analyze sab AI agents karte hain — aap Kuch bhi manually kar sakte ho. Original files kabhi nahi badaltin.</div>
+      <div id="scanProg"></div>
+    </section>
+    <section class="card">
+      <h3>🔎 Filters</h3>
+      <div class="row three">
+        <select id="phStatus" onchange="loadPhotos()"><option value="all">All</option><option value="selected">Selected</option><option value="unreviewed">Unreviewed</option><option value="rejected">Rejected</option></select>
+        <select id="phEvent" onchange="loadPhotos()"><option value="all">All events</option>${(s.events || []).map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
+        <input id="phSearch" placeholder="Search name/tag" oninput="loadPhotos()">
+      </div>
+      <div class="row">
+        <button class="btn sm" onclick="loadPhotos()">Refresh</button>
+        <span class="muted small" id="phCount"></span>
+      </div>
+      <div class="muted small">Green = selected, red = rejected, amber = unreviewed. Lock 🔒 wali photo agents nahi badalte.</div>
+    </section>
+  </div>
+  <div id="phGrid" class="photo-grid"></div>`;
+  await loadPhotos();
+};
+
+VIES.spreads = async function (el) {
+  const s = appState();
+  if (!s.project) return needProject(el);
+  el.innerHTML = `
+  <div class="row">
+    <button class="btn" onclick="designAlbum()">🎨 Re-design (AI)</button>
+    <button class="btn" onclick="suggestStyle()">🤖 AI style suggestion</button>
+    <span class="muted small" id="spInfo"></span>
+  </div>
+  <div class="spread-grid" id="spGrid"></div>`;
+  await loadSpreads();
+};
+
+VIES.style = async function (el) {
+  const s = appState();
+  if (!s.project) return needProject(el);
+  const data = await API.get('/api/styles');
+  const cur = s.project.style;
+  const curStyle = data.styles.find(x => x.id === cur) || {};
+  const all = [...data.styles].sort((a, b) => (b.id === cur) - (a.id === cur));
+  el.innerHTML = `
+  <div class="card"><h3>🎨 Style explorer</h3>
+    <div class="muted small">Current album style: <b>${esc(curStyle.emoji || '')} ${esc(curStyle.name || cur)}</b> — "Apply" dabane par pura album us style me re-design ho jayega.</div>
+    <div class="row"><label class="check"><input type="checkbox" id="stylePreviewToggle" checked> Live preview</label></div>
+  </div>
+  <div class="spread-grid">${all.map(st => `
+    <div class="card spread-card">
+      <div class="row" style="justify-content:space-between"><b>${st.emoji} ${esc(st.name)} ${st.id === cur ? '<span class="pill">CURRENT</span>' : ''}</b>
+      <button class="btn sm primary" onclick="applyStyle('${st.id}','${esc(st.name)}')">Apply</button></div>
+      <div class="muted small">${esc(st.use_for || '')} · ${(st.palette || []).join(' / ')}</div>
+      <img class="spread-img" data-style="${st.id}" src="/api/styles/${st.id}/preview" onerror="this.dataset.fbk='1';this.src=_FALLBACK_IMG">
+      <div class="muted small">${st.slots.length} photo slots · ${esc(st.mood || '')}</div>
+    </div>`).join('')}</div>`;
+};
+
+VIES.events = async function (el) {
+  const s = appState();
+  if (!s.project) return needProject(el);
+  const evs = (await API.get(`/api/projects/${s.project.id}/events`)).events;
+  s.events = evs;
+  el.innerHTML = `
+  <div class="card"><h3>📅 Events</h3>
+    <div class="muted small">Photos ko event (Haldi, Mehndi, Wedding, Reception...) me group kiya gaya hai. Naam badal sakte ho.</div>
+    <div class="muted small" id="evCount"></div></div>
+  <div class="grid two">${evs.map(ev => `
+    <section class="card">
+      <div class="row">
+        <input value="${esc(ev.name)}" data-ev="${ev.id}" class="evName">
+        <button class="btn sm" onclick="renameEvent(${ev.id},this)">Save</button>
+        <span class="pill">${ev.photo_count} photos</span>
+      </div>
+      <div class="muted small">${esc(ev.start_at || '')} ${ev.end_at && ev.end_at !== ev.start_at ? '→ ' + esc(ev.end_at) : ''}</div>
+    </section>`).join('')}</div>`;
+  el.addEventListener('input', (e) => {
+    if (e.target.classList.contains('evName')) {
+      const id = e.target.dataset.ev;
+      document.getElementById('evName' + id) && (document.getElementById('evName' + id).textContent = e.target.value);
+    }
   });
 };
 
-/* ---------- photo library ---------- */
-function libraryPhotos() {
-  const f = S.libraryFilter; const q = (f.search || '').toLowerCase();
-  const list = S.photos.filter((ph) => (f.status === 'all' || ph.status === f.status) && (f.event_id === 'all' || String(ph.event_id) === String(f.event_id)) && (!q || (ph.filename || '').toLowerCase().includes(q) || (ph.tags || '').toLowerCase().includes(q)));
-  const order = f.order || 'score';
-  list.sort((a, b) => order === 'time' ? String(a.taken_at || '').localeCompare(String(b.taken_at || '')) : order === 'name' ? String(a.filename || '').localeCompare(String(b.filename || '')) : (b.score || 0) - (a.score || 0));
-  return list;
-}
-function refreshLibGrid() {
-  const grid = $('#libGrid'); if (!grid) return;
-  const list = libraryPhotos();
-  grid.innerHTML = list.length ? `<div class="photo-grid">${list.map((ph) => `<div class="photo-card ${esc(ph.status)}"><img loading="lazy" src="/api/projects/${S.projectId}/photos/${ph.id}/thumb" alt="${esc(ph.filename)}" title="${esc(ph.reason || '')}">
-    <div class="pc-body"><div class="pc-name" title="${esc(ph.filename)}">${esc(ph.filename)}</div>
-      <div class="pc-meta"><span class="badge ${ph.status === 'selected' ? 'ok' : ph.status === 'rejected' ? 'err' : ''}">${esc(ph.status)}</span>${ph.locked ? '<span class="badge warn">locked</span>' : ''}<span class="badge">Q ${Math.round(ph.quality || 0)}</span>${ph.face_count ? `<span class="badge">${ph.face_count} face${ph.face_count > 1 ? 's' : ''}</span>` : ''}${ph.error ? '<span class="badge err">error</span>' : ''}</div>
-      <div class="muted small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(ph.reason || '')}">${esc(ph.reason || '')}</div>
-      <div class="pc-actions"><button class="btn small" data-act="select" data-id="${ph.id}" title="Select">✓</button><button class="btn small" data-act="reject" data-id="${ph.id}" title="Reject">✕</button><button class="btn small" data-act="reset" data-id="${ph.id}" title="Reset">↺</button></div>
-    </div></div>`).join('')}</div>` : '<div class="empty"><p class="muted">No photos match this filter. Scan the wedding folder first or clear the filters.</p></div>';
-  const info = $('#libInfo');
-  if (info && S.project) {
-    const sel = S.photos.filter((x) => x.status === 'selected').length, rej = S.photos.filter((x) => x.status === 'rejected').length;
-    info.textContent = `${list.length} of ${S.photos.length} photos shown · selected ${sel} · rejected ${rej} · manual choices are locked and kept when selection runs again.`;
-  }
-}
-async function setPhotoStatus(id, status, locked) {
-  try {
-    const updated = await api(`/projects/${S.projectId}/photos/${id}`, { method: 'PATCH', body: { status, locked } });
-    const i = S.photos.findIndex((x) => x.id === Number(id)); if (i >= 0) S.photos[i] = updated;
-    if (S.project) {
-      S.project.stats.selected = S.photos.filter((x) => x.status === 'selected').length;
-      S.project.stats.rejected = S.photos.filter((x) => x.status === 'rejected').length;
-    }
-    refreshLibGrid();
-  } catch (e) { toast(e.message, 'error'); }
-}
-VIEWS.library = async () => {
-  const p = S.project; if (!p) return noProjectView();
-  const f = S.libraryFilter;
-  const evOpts = '<option value="all">All events</option>' + S.events.map((e) => `<option value="${e.id}" ${String(f.event_id) === String(e.id) ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
-  $('#view').innerHTML = `
-    <div class="page-head"><div><h2>Photo Library</h2><p id="libInfo" class="muted"></p></div></div>
-    <div class="filter-bar">
-      <select id="libStatus"><option value="all" ${f.status === 'all' ? 'selected' : ''}>All statuses</option><option value="selected" ${f.status === 'selected' ? 'selected' : ''}>Selected</option><option value="rejected" ${f.status === 'rejected' ? 'selected' : ''}>Rejected</option><option value="unreviewed" ${f.status === 'unreviewed' ? 'selected' : ''}>Unreviewed</option></select>
-      <select id="libEvent">${evOpts}</select>
-      <input id="libSearch" class="grow" placeholder="Search filename or tag" value="${esc(f.search)}">
-      <select id="libOrder"><option value="score" ${(f.order || 'score') === 'score' ? 'selected' : ''}>Sort: score</option><option value="time" ${f.order === 'time' ? 'selected' : ''}>Sort: time</option><option value="name" ${f.order === 'name' ? 'selected' : ''}>Sort: name</option></select>
+VIES.proofing = async function (el) {
+  const s = appState();
+  if (!s.project) return needProject(el);
+  const info = s.project;
+  const pf = info.proofing_last || null;
+  el.innerHTML = `
+  <div class="grid two">
+    <section class="card">
+      <h3>🖼 Client Proofing</h3>
+      <div class="muted small">Ek offline HTML gallery banao — client phone/laptop pe khol ke photos select kare, phir picks file import karo. Internet ki zaroorat nahi.</div>
+      <label>Quota (client kitni photos select kare; 0 = unlimited)<input id="pfQuota" type="number" min="0" value="${pf ? pf.quota : s.project.album.target_photos || 0}"></label>
+      <label>Gallery title (optional)<input id="pfTitle" placeholder="Sharma Wedding — Photo Selection" value="${esc(pf ? pf.title : '')}"></label>
+      <label class="check"><input type="checkbox" id="pfOnlySel"> Sirf selected photos bhejo</label>
+      <div class="row">
+        <button class="btn primary" onclick="exportProofing()">📤 Create Client Gallery</button>
+        <button class="btn" onclick="openProofing()">👁 Open Gallery</button>
+      </div>
+      ${pf ? `<div class="muted small">Last gallery: ${esc(pf.title || '')} · ${pf.photos} photos · quota ${pf.quota} · ${esc(pf.created_at || '')}</div>` : ''}
+    </section>
+    <section class="card">
+      <h3>📥 Import client picks</h3>
+      <div class="muted small">Client ne jo .json / .txt save kiya wo yahan import karo. Picks ke hisaab se photos selected/rejected ho jayengi.</div>
+      <input type="file" id="pfFile" accept=".json,.txt">
+      <div class="row">
+        <label>Client name<input id="pfClient" placeholder="Client"></label>
+        <label>Quota (optional)<input id="pfImpQuota" type="number" min="0" placeholder="0"></label>
+      </div>
+      <button class="btn primary" onclick="importProofing()">Import Picks</button>
+      <div id="pfResult"></div>
+    </section>
+  </div>`;
+};
+
+VIES.export = async function (el) {
+  const s = appState();
+  if (!s.project) return needProject(el);
+  const qc = s.project.qc_report || null;
+  el.innerHTML = `
+  <div class="grid two">
+    <section class="card">
+      <h3>✅ Quality Check</h3>
+      <div class="muted small">Exports se pehle AI QC check karta hai — photo resolution, safe margin, garbled text, overlap.</div>
+      <button class="btn" onclick="runQc()">🔍 Run QC</button>
+      <div id="qcBox">${qc ? qcHtml(qc) : '<div class="muted">Abhi QC nahi chala.</div>'}</div>
+    </section>
+    <section class="card">
+      <h3>📤 Export</h3>
+      <div class="muted small">Files project ke <code>exports/</code> folder me banti hain. Original photos safe rehti hain.</div>
+      <label>Formats
+        <div class="row" style="flex-wrap:wrap">
+          <label class="check"><input type="checkbox" class="exFmt" value="jpg" checked> JPG</label>
+          <label class="check"><input type="checkbox" class="exFmt" value="pdf" checked> PDF</label>
+          <label class="check"><input type="checkbox" class="exFmt" value="psd" checked> PSD</label>
+          <label class="check"><input type="checkbox" class="exFmt" value="backup" checked> Backup ZIP</label>
+        </div>
+      </label>
+      <label>Color mode<select id="exColor"><option value="rgb">RGB (screen)</option><option value="cmyk">CMYK (print)</option></select></label>
+      <button class="btn primary" onclick="runExport()">📦 Export</button>
+      <div id="exProg"></div>
+      ${s.project.last_pdf ? `<div class="muted small">Last PDF: ${esc(s.project.last_pdf)}</div>` : ''}
+    </section>
+  </div>
+  <div class="card"><h3>📁 Exported files</h3><div id="exList"><div class="muted">Loading...</div></div>
+    <div class="row"><button class="btn sm" onclick="refreshExports()">Refresh</button><button class="btn sm" onclick="makeBackup()">💾 Backup ZIP only</button></div>
+  </div>`;
+  refreshExports();
+};
+
+VIES.psd = async function (el) {
+  const s = appState();
+  if (!s.project) return needProject(el);
+  const pid = s.project.id;
+  const info = s.project;
+  const last = await API.get(`/api/projects/${pid}/psd/last`);
+  const live = await API.get(`/api/projects/${pid}/agent/live`);
+  const batch = last.psd_batch || null;
+  const folder = info.template_folder || live.folder || '';
+  const tpls = (batch && batch.results) || [];
+  const folderTpls = info.template_folders || [];
+  const cards = tpls.map(t => `
+    <div class="card spread-card">
+      <div class="row" style="justify-content:space-between">
+        <b>${esc(t.template)}</b>
+        <span class="pill">${t.ok ? '✅ filled' : '❌ failed'}</span>
+      </div>
+      <div class="muted small">${t.placeholders ?? '?'} photo frames · ${t.llm ? 'AI LLM' : 'AI rules'} · ${t.placements ? t.placements.length : 0} placed</div>
+      ${t.preview_name ? `<img class="spread-img" loading="lazy" src="/api/projects/${pid}/psd/preview?name=${encodeURIComponent(t.preview_name)}&t=${Date.now()}" onerror="this.dataset.fbk='1';this.src=_FALLBACK_IMG">` : (t.error ? `<div class="err small">${esc(t.error)}</div>` : '')}
+      <div class="row">
+        ${t.jsx ? `<a class="btn sm" href="/api/projects/${pid}/psd/script?name=${encodeURIComponent(t.jsx.split('/').pop())}" download>⬇ JSX</a>` : ''}
+        ${t.ok ? `<button class="btn sm" onclick="refillTemplate('${esc(t.template)}')">🔁 AI re-fill</button>` : `<button class="btn sm" onclick="refillTemplate('${esc(t.template)}')">Retry</button>`}
+      </div>
+    </div>`).join('');
+  el.innerHTML = `
+  <div class="card">
+    <h3>🧩 PSD Template Folder + AI Smart Agent</h3>
+    <div class="muted small">Pura PSD folder browse karo — agent har template ke andar photo frames, clipart aur text khud padhta hai. Phir har frame me photo frame ke andar fit hoti hai (overflow nahi), har template bhar jata hai, aur AA/LLM zoom-focus-clipart khud tay karta hai.</div>
+    <div class="row">
+      <input id="psdFolder" value="${esc(folder)}" placeholder="D:\\Templates\\PSD_Album" style="flex:1;min-width:260px">
+      <button class="btn sm" onclick="pickFolder('psdFolder', 'psdfolder')">Browse</button>
+      <button class="btn sm" onclick="browsePsdFolder()">📂 Browse folder</button>
+      <button class="btn primary" onclick="fillPsdFolder()">✨ Fill ALL templates (AI)</button>
     </div>
-    <div id="libGrid"></div>`;
-  $('#libStatus').addEventListener('change', (e) => { S.libraryFilter.status = e.target.value; refreshLibGrid(); });
-  $('#libEvent').addEventListener('change', (e) => { S.libraryFilter.event_id = e.target.value; refreshLibGrid(); });
-  $('#libOrder').addEventListener('change', (e) => { S.libraryFilter.order = e.target.value; refreshLibGrid(); });
-  $('#libSearch').addEventListener('input', (e) => { S.libraryFilter.search = e.target.value; refreshLibGrid(); });
-  $('#libGrid').addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-act]'); if (!btn) return;
-    const id = btn.dataset.id; const act = btn.dataset.act;
-    if (act === 'select') setPhotoStatus(id, 'selected', 1);
-    else if (act === 'reject') setPhotoStatus(id, 'rejected', 1);
-    else if (act === 'reset') setPhotoStatus(id, 'unreviewed', 0);
-  });
-  refreshLibGrid();
-};
-
-/* ---------- export manager ---------- */
-VIEWS.export = async () => {
-  const p = S.project; if (!p) return noProjectView();
-  const exp = (await api(`/projects/${S.projectId}/exports`)).exports || [];
-  const qc = p.qc_report;
-  const qcHtml = qc ? `<div class="row-between"><span class="badge ${qc.passed ? 'ok' : 'err'}">${qc.passed ? 'QC passed (no errors)' : 'QC failed'}</span><span class="muted small">${qc.warnings} warnings · ${qc.errors} errors · ${esc(fmtTime(qc.ts))}</span></div>` : '<span class="muted small">Quality control has not been run yet.</span>';
-  const fullW = Math.round((p.album.width_in + 2 * p.album.bleed_in) * p.album.dpi);
-  const fullH = Math.round((p.album.height_in + 2 * p.album.bleed_in) * p.album.dpi);
-  $('#view').innerHTML = `
-  <div class="page-head"><div><h2>Export Manager</h2><p class="muted">Full-size spreads at ${p.album.dpi} DPI (${fullW} × ${fullH} px). Full-res export can take a while. Originals are never overwritten.</p></div><button class="btn" id="exQc">Run QC</button></div>
-  <div class="grid-2">
-    <section class="card"><div class="card-head"><h3>Formats</h3></div>
-      <label class="check"><input type="checkbox" id="fJpg" checked> JPG (high quality)</label>
-      <label class="check"><input type="checkbox" id="fPng"> PNG (lossless, large)</label>
-      <label class="check"><input type="checkbox" id="fPdf" checked> PDF (print, one page per spread)</label>
-      <label class="check"><input type="checkbox" id="fPsd"> Layered PSD (editable layers)</label>
-      <label class="check"><input type="checkbox" id="fBackup" checked> Project backup ZIP</label>
-      <label>Colour mode<select id="exColor"><option value="rgb">RGB (standard)</option><option value="cmyk">CMYK (needs ICC profile in Settings; JPG only)</option></select></label>
-      <div class="row" style="margin-top:8px"><button class="btn primary" id="exGo">Export Album</button></div>
-      <div class="job-panel"><div class="job-bar"><i style="width:0%"></i></div><div class="job-msg muted small">Idle</div><div class="job-log small"></div></div>
-    </section>
-    <section class="card"><div class="card-head"><h3>Quality Control</h3></div>${qcHtml}
-      <div class="scroll-box small" style="margin-top:8px">${qc ? qcSummaryHtml(qc) : '<div class="muted">Run QC before export. Checks resolution, blur, face crops, gutter faces, duplicates, safe margins, bleed and ICC profile.</div>'}</div>
-      <div class="muted small" style="margin-top:8px">Print readiness is not certified. Confirm paper, colour profile and binding specs with your lab.</div>
-    </section>
+    <div id="psdBrowse" class="muted small">${batch ? `Last batch: ${batch.done}/${batch.total} templates filled · ${batch.failed} failed · ${batch.llm_templates || 0} ne LLM use kiya · ${esc(batch.finished_at || '')}` : 'Folder browse karke dekho kitne templates hain.'}</div>
+    ${folderTpls.length ? `<div class="muted small">Folders: ${folderTpls.map(f => `<span class="pill">${esc(f)}</span>`).join(' ')}</div>` : ''}
   </div>
-  <section class="card"><div class="card-head"><h3>Exports</h3></div>
-    ${exp.length ? exp.map((f) => `<div class="list-row"><span><span class="badge">${esc(f.kind)}</span> ${esc(f.path)} <span class="muted small">${fmtBytes(f.size)}</span></span><a class="btn small" href="/api/projects/${S.projectId}/exports/${encodeURI(f.path)}" download>Download</a></div>`).join('') : '<div class="muted small">No exports yet.</div>'}
-  </section>`;
-  $('#exQc').addEventListener('click', () => runQC());
-  $('#exGo').addEventListener('click', () => {
-    const formats = [];
-    if ($('#fJpg').checked) formats.push('jpg'); if ($('#fPng').checked) formats.push('png');
-    if ($('#fPdf').checked) formats.push('pdf'); if ($('#fPsd').checked) formats.push('psd');
-    if ($('#fBackup').checked) formats.push('backup');
-    if (!formats.length) { toast('Choose at least one format.', 'error'); return; }
-    stopJobWatch();
-    const btn = $('#exGo'); btn.disabled = true;
-    api(`/projects/${S.projectId}/export`, { method: 'POST', body: { formats, color_mode: $('#exColor').value } }).then((j) => {
-      toast('Export started…');
-      watchJob(j.id, async (done) => {
-        await reloadData();
-        if (done.status === 'done') toast('Export finished: ' + done.result.files.length + ' files');
-        go('export');
-      });
-    }).catch((e) => { btn.disabled = false; toast(e.message, 'error'); });
-  });
-};
-
-/* ---------- history ---------- */
-VIEWS.history = async () => {
-  const p = S.project; if (!p) return noProjectView();
-  const hist = (await api(`/projects/${S.projectId}/history?limit=150`)).history || [];
-  $('#view').innerHTML = `<div class="page-head"><div><h2>Project History</h2><p class="muted">Decisions, designs, exports and agent actions for this project.</p></div></div>
-  <section class="card">${hist.map((h) => `<div class="list-row"><span><b>${esc(h.action)}</b><div class="muted small">${esc(h.detail)}</div></span><span class="muted small" style="white-space:nowrap">${esc(fmtTime(h.ts))}</span></div>`).join('') || '<div class="muted small">No history yet.</div>'}</section>`;
-};
-
-/* ---------- settings ---------- */
-VIEWS.settings = async () => {
-  const s = S.settings; const ai = s.ai_provider || 'none';
-  let sys = null;
-  try { sys = await api('/system'); } catch (_) { /* ignore */ }
-  $('#view').innerHTML = `
-  <div class="page-head"><div><h2>Settings</h2><p class="muted">Settings stay on this PC (settings.json in the app data folder). API keys are never written to the project or to Git.</p></div></div>
-  <div class="grid-2">
-    <section class="card"><div class="card-head"><h3>AI Providers</h3></div>
-      <label>Provider<select id="stProvider">
-        <option value="none" ${ai === 'none' ? 'selected' : ''}>Built-in rules (free, offline)</option>
-        <option value="ollama" ${ai === 'ollama' ? 'selected' : ''}>Ollama (local LLM)</option>
-        <option value="openai" ${ai === 'openai' ? 'selected' : ''}>OpenAI-compatible (cloud, optional)</option>
-      </select></label>
-      <div id="ollamaBox" style="${ai === 'ollama' ? '' : 'display:none'};margin-top:10px">
-        <label>Ollama URL<input id="stOllamaUrl" value="${esc(s.ollama_url || '')}" placeholder="http://127.0.0.1:11434"></label>
-        <label style="margin-top:8px">Ollama model<input id="stOllamaModel" value="${esc(s.ollama_model || '')}" placeholder="llama3.1"></label>
-      </div>
-      <div id="openaiBox" style="${ai === 'openai' ? '' : 'display:none'};margin-top:10px">
-        <label>Base URL<input id="stOpenaiBase" value="${esc(s.openai_base_url || '')}" placeholder="https://api.example.com/v1"></label>
-        <label style="margin-top:8px">Model<input id="stOpenaiModel" value="${esc(s.openai_model || '')}"></label>
-        <label style="margin-top:8px">API key (optional)<input id="stOpenaiKey" type="password" value="${esc(s.openai_api_key || '')}"></label>
-      </div>
-      <div class="muted small" style="margin-top:8px">Providers are used only for the optional style suggestion. All core features work without any AI provider. Models are never downloaded automatically.</div>
-    </section>
-    <section class="card"><div class="card-head"><h3>Integrations</h3></div>
-      <label>Photoshop.exe path (optional)<input id="stPsPath" value="${esc(s.photoshop_path || '')}" placeholder="C:\\Program Files\\Adobe\\Adobe Photoshop 2023\\Photoshop.exe"></label>
-      <label style="margin-top:8px">ICC colour profile (optional, .icc/.icm)<input id="stIcc" value="${esc(s.icc_profile || '')}" placeholder="C:\\Windows\\System32\\spool\\drivers\\color\\sRGB Color Space Profile.icm"></label>
-      <label style="margin-top:8px">Browser agent CDP URL<input id="stCdp" value="${esc(s.browser_cdp_url || '')}" placeholder="http://127.0.0.1:9222"></label>
-      <div class="row" style="margin-top:12px"><button class="btn primary" id="stSave">${esc(t('save'))}</button></div>
-    </section>
+  <div class="card">
+    <h3>🤖 Live Agent (apne aap kaam karta rehta hai)</h3>
+    <div class="row">
+      <span class="pill ${live.enabled ? 'ok' : ''}" id="livePill">${live.enabled ? '● LIVE ON' : '○ OFF'}</span>
+      <button class="btn sm ${live.enabled ? 'danger' : 'primary'}" onclick="toggleLiveAgent(${live.enabled ? 'false' : 'true'})">${live.enabled ? '⏸ Stop live' : '▶ Start live'}</button>
+      <button class="btn sm" onclick="tickLiveAgent()">🔁 Check now</button>
+      <span class="muted small">Processed: ${live.processed || 0} · Pending: ${live.pending ?? '?'} · Last tick: ${esc(live.last_tick_at || '—')}</span>
+    </div>
+    <div class="muted small">Live ON karte ho to agent background me har ${live.interval || 30} sec folder check karta hai — naya ya badla hua PSD mile to apne aap AI se fill kar deta hai. Ek baar ON, phir hamesha LIVE.</div>
   </div>
-  <section class="card"><div class="card-head"><h3>System Check (this PC)</h3></div>${sys ? systemHtml(sys) : '<div class="muted small">Unavailable.</div>'}</section>`;
-  $('#stProvider').addEventListener('change', (e) => {
-    $('#ollamaBox').style.display = e.target.value === 'ollama' ? '' : 'none';
-    $('#openaiBox').style.display = e.target.value === 'openai' ? '' : 'none';
-  });
-  $('#stSave').addEventListener('click', async () => {
-    const payload = {
-      ai_provider: $('#stProvider').value,
-      ollama_url: $('#stOllamaUrl').value.trim(), ollama_model: $('#stOllamaModel').value.trim(),
-      openai_base_url: $('#stOpenaiBase').value.trim(), openai_model: $('#stOpenaiModel').value.trim(),
-      openai_api_key: $('#stOpenaiKey').value.trim(),
-      photoshop_path: $('#stPsPath').value.trim(), icc_profile: $('#stIcc').value.trim(), browser_cdp_url: $('#stCdp').value.trim(),
-    };
-    try { S.settings = await api('/settings', { method: 'PUT', body: payload }); toast(t('save') + ' ✓'); } catch (e) { toast(e.message, 'error'); }
-  });
+  <div class="card">
+    <h3>🎯 Single template</h3>
+    <div class="row">
+      <input id="psdPath" value="${esc(last.psd_last ? last.psd_last.template : '')}" placeholder="D:\\Templates\\template.psd" style="flex:1;min-width:240px">
+      <button class="btn sm" onclick="pickFolder('psdPath', 'psd')">Browse</button>
+    </div>
+    <div class="row">
+      <button class="btn" onclick="inspectTemplate()">🔍 Inspect</button>
+      <button class="btn primary" onclick="fillTemplate()">✨ AI Fill</button>
+      <button class="btn" onclick="openInPhotoshop()">🎨 Open in Photoshop</button>
+    </div>
+    <div class="row">
+      <a class="btn sm" href="/api/projects/${pid}/psd/preview?t=${Date.now()}" target="_blank">👁 Preview</a>
+      <a class="btn sm" href="/api/projects/${pid}/psd/script" target="_blank">📜 JSX script</a>
+    </div>
+    <div id="psdOut" class="muted small"></div>
+    <div class="muted small">Photos hop upar se layer placement group me hoti hain (clip/frame ke neeche). Unsafe edge-to-edge fill Photoshop agent khud reject karta hai.</div>
+  </div>
+  <div class="spread-grid" id="psdCards">${cards || '<div class="muted">Abhi koi template fill nahi hua.</div>'}</div>`;
 };
 
-/* ---------- voice assistant ---------- */
-function voiceStatus(text) { const el = $('#voiceStatus'); if (el) el.textContent = text; }
-function setMic(on) { const b = $('#micBtn'); if (b) b.classList.toggle('live', !!on); }
-function toggleVoiceBar(startRecognize = true) {
-  const bar = $('#voiceBar'); const willShow = bar.classList.contains('hidden');
-  bar.classList.toggle('hidden');
-  if (willShow) { if (startRecognize) startVoice(); $('#voiceInput').focus(); }
-  else { if (recognition) { try { recognition.stop(); } catch (_) { /* ignore */ } } setMic(false); }
-}
-function startVoice() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { voiceStatus(t('voice_not_available')); return; }
+VIES.settings = async function (el) {
+  const s = await API.get('/api/settings');
+  window.STATE.settings = s;
+  const al = s.default_album || {};
+  const provs = [
+    { id: 'ollama', name: 'Ollama (local, free)', key: false, model: 'qwen2.5:7b' },
+    { id: 'freellmapi', name: 'FreeLLMAPI', key: false, model: 'gpt-4o-mini' },
+    { id: 'ollama_cloud', name: 'Ollama Cloud', key: true, model: 'qwen3:32b' },
+    { id: 'openai_compatible', name: 'OpenAI-compatible (custom)', key: true, model: 'gpt-4o-mini' },
+    { id: 'gemini', name: 'Google Gemini', key: true, model: 'gemini-2.0-flash' },
+    { id: 'openrouter', name: 'OpenRouter', key: true, model: 'google/gemini-2.0-flash-001' },
+    { id: 'openai', name: 'OpenAI', key: true, model: 'gpt-4o-mini' },
+  ];
+  el.innerHTML = `
+  <div class="grid two">
+    <section class="card">
+      <h3>⚙ App settings</h3>
+      <label class="check"><input type="checkbox" id="stCopy" ${s.copy_originals ? 'checked' : ''}> Original photos project me copy karo (default OFF — originals kabhi modify nahi hote)</label>
+      <div class="row three">
+        <label>Default width (in)<input id="stW" type="number" step="0.5" value="${al.width_in ?? 36}"></label>
+        <label>Default height (in)<input id="stH" type="number" step="0.5" value="${al.height_in ?? 12}"></label>
+        <label>Default DPI<input id="stDpi" type="number" value="${al.dpi ?? 300}"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="stOpt" ${s.optimize_photos ? 'checked' : ''}> Export me photo optimize karo (size kam, quality same)</label>
+      <div class="row">
+        <label>Performance<select id="stPerf"><option value="balanced" ${s.performance === 'balanced' ? 'selected' : ''}>Balanced</option><option value="fast" ${s.performance === 'fast' ? 'selected' : ''}>Fast</option><option value="quality" ${s.performance === 'quality' ? 'selected' : ''}>Quality</option></select></label>
+      </div>
+      <button class="btn primary" onclick="saveSettings()">💾 Save settings</button>
+      <div class="muted small">Data folder: ${esc(s.data_dir || '')} · Version ${esc((window.STATE.system || {}).app_version || '')}</div>
+    </section>
+    <section class="card">
+      <h3>🤖 AI provider (optional — online intelligence)</h3>
+      <div class="muted small">Offline bhi sab kaam karta hai (built-in design rules). Online provider ho to AI agent aur smart decisions leta hai — smart zoom/focus/clipart, chat, template analysis.</div>
+      <label class="check"><input type="checkbox" id="aiEnabled" ${s.ai_enabled ? 'checked' : ''}> AI provider enabled</label>
+      <label>Provider<select id="aiProv">${provs.map(p => `<option value="${p.id}" ${s.ai_provider === p.id ? 'selected' : ''}>${p.name}</option>`).join('')}</select></label>
+      <label>Base URL (local/custom ke liye)<input id="aiBase" value="${esc(s.ai_base_url || '')}" placeholder="http://localhost:11434"></label>
+      <label>API key (sirf key-wale providers ke liye)<input id="aiKey" type="password" value="${esc(s.ai_api_key || '')}" placeholder="sk-..."></label>
+      <label>Model<input id="aiModel" value="${esc(s.ai_model || '')}" placeholder="qwen2.5:7b"></label>
+      <div class="row">
+        <button class="btn" onclick="saveAi()">💾 Save AI</button>
+        <button class="btn" onclick="testAi()">🔌 Test connection</button>
+      </div>
+      <div id="aiOut" class="muted small"></div>
+      <div class="muted small">Ollama local: <code>ollama pull qwen2.5:7b</code> phir provider Ollama + model select karo. Koi bhi key sirf aapke system me save hoti hai.</div>
+    </section>
+  </div>`;
+};
+
+VIES.agents = async function (el) {
+  const s = appState();
+  const html = `
+  <div class="card"><h3>🤖 AI Agents (${s.project ? '12' : '11'} members, 1 team)</h3>
+    <div class="row" style="flex-wrap:wrap">
+      ${(window.STATE.agents || []).map(a => `<button class="btn sm" onclick="sendChat('${esc(a.id)} ke baare me batao')">${esc(a.emoji || '🤖')} ${esc(a.name || a.id)}</button>`).join('')}
+    </div>
+    <div class="muted small">Team: each agent apna kaam karta hai aur ek dusre ki madad karta hai. Project panel me poora status dikhta hai.</div>
+    <div class="row"><label class="check"><input type="checkbox" id="agAuto" checked> Auto-refresh (5s)</label><button class="btn sm" onclick="refreshAgentPanel()">Refresh agents</button></div>
+    <div id="agPanel">${s.project ? '<div class="muted">Loading...</div>' : '<div class="muted">Pehle project kholo.</div>'}</div>
+  </div>
+  <div class="card"><h3>📜 History</h3><div id="histBox"></div></div>`;
+  el.innerHTML = html;
+  if (s.project) refreshAgentPanel();
+  loadHistory();
+};
+
+VIES.ai = async function (el) {
+  el.innerHTML = '<div class="card"><h3>💬 AI Assistant</h3><div class="muted">Right side chat panel use karo — kuch bhi puchho ya bolo. Voice button bhi hai.</div></div>';
+};
+
+/* ==== v1.4 shared helpers for PSD folder + live agent ==== */
+async function browsePsdFolder() {
+  const s = appState();
+  const folder = document.getElementById('psdFolder').value.trim();
+  if (!folder) return toast('PSD folder path do', 'err');
   try {
-    if (!recognition) {
-      recognition = new SR(); recognition.interimResults = false; recognition.maxAlternatives = 1;
-      recognition.onresult = (e) => { const text = (e.results[0][0].transcript || '').trim(); voiceStatus('“' + text + '”'); if (text) runVoiceCommand(text); };
-      recognition.onerror = (e) => { voiceStatus('Voice error: ' + e.error + '. Type the command and press Send.'); };
-      recognition.onend = () => { setMic(false); };
-    }
-    recognition.lang = ({ en: 'en-IN', hi: 'hi-IN', gu: 'gu-IN' })[S.lang] || 'en-IN';
-    recognition.start(); setMic(true); voiceStatus(t('listening') + ' (' + recognition.lang + ')');
-  } catch (e) { voiceStatus(t('voice_not_available')); }
-}
-function speak(text) {
-  try {
-    if (!window.speechSynthesis) return;
-    const u = new SpeechSynthesisUtterance(String(text || ''));
-    u.lang = ({ en: 'en-IN', hi: 'hi-IN', gu: 'gu-IN' })[S.lang] || 'en-IN';
-    window.speechSynthesis.cancel(); window.speechSynthesis.speak(u);
-  } catch (_) { /* ignore */ }
-}
-async function runVoiceCommand(text) {
-  text = String(text || '').trim(); if (!text) return;
-  voiceStatus('“' + text + '”');
-  if (!S.projectId) { toast(t('select_project_first'), 'error'); return; }
-  try {
-    const sid = (S.view === 'editor' && S.spreadDetail) ? S.spreadDetail.spread.id : null;
-    const res = await api(`/projects/${S.projectId}/voice`, { method: 'POST', body: { text, spread_id: sid } });
-    S.lastVoiceReply = res.reply;
-    voiceStatus(res.reply);
-    const replyEl = $('#agReply'); if (replyEl) replyEl.textContent = res.reply;
-    toast(res.reply, res.error ? 'error' : 'ok');
-    speak(res.reply);
-    await handleVoiceAction(res.action, res);
-  } catch (e) { voiceStatus(e.message); toast(e.message, 'error'); }
-}
-async function handleVoiceAction(action, res) {
-  if (!action) {
-    if (res && res.error) return;
-    if (S.projectId) { await reloadData(); if (S.view !== 'editor') go(S.view); }
-    return;
-  }
-  if (action.type === 'open_editor') { await reloadData(); S.spreadIdx = 0; S.spreadDetail = null; S.undo = []; S.redo = []; go('editor'); }
-  else if (action.type === 'reload_spread' || action.type === 'reload_project') { await reloadData(); go(S.view); }
-  else if (action.type === 'nav') { if (S.view === 'editor') changeSpread(action.direction === 'next' ? 1 : -1); }
-  else if (action.type === 'job') { watchJob(action.job_id, async () => { await reloadData(); go(S.view); }); }
+    const r = await API.post(`/api/projects/${s.project.id}/psd/browse`, { folder });
+    window.STATE._psdFolder = folder;
+    document.getElementById('psdBrowse').innerHTML =
+      `<b>${r.total}</b> templates · <b>${r.placeholders}</b> photo frames total · ${esc(r.folder)}` +
+      (r.templates || []).map(t => `<div>• ${esc(t)}</div>`).join('');
+    toast(`Folder browsed: ${r.total} templates, ${r.placeholders} frames`, 'ok');
+  } catch (e) { toast(e.message, 'err'); }
 }
 
-/* ---------- init ---------- */
-async function init() {
+async function fillPsdFolder() {
+  const s = appState();
+  const folder = (document.getElementById('psdFolder').value || '').trim();
+  if (!folder) return toast('PSD folder path do', 'err');
   try {
-    const [stylesRes, settings] = await Promise.all([api('/styles'), api('/settings')]);
-    S.styles = stylesRes.styles || []; S.settings = settings || {}; S.lang = S.settings.language || 'en';
-    $('#langSelect').value = S.lang;
-    await refreshProjects(false);
-    const saved = localStorage.getItem('om_project');
-    const pickId = (saved && S.projects.find((p) => p.id === saved)) ? saved : (S.projects[0] ? S.projects[0].id : null);
-    if (pickId) {
-      await loadProjectData(pickId);
-      localStorage.setItem('om_project', pickId);
-      await refreshProjects(true);
-      $('#projectSelect').value = pickId;
-    } else { $('#projectSelect').value = ''; }
-
-    $('#projectSelect').addEventListener('change', (e) => selectProject(e.target.value));
-    $('#langSelect').addEventListener('change', async (e) => {
-      S.lang = e.target.value;
-      try { S.settings = await api('/settings', { method: 'PUT', body: { language: S.lang } }); } catch (_) { /* ignore */ }
-      renderNav(); $('#viewTitle').textContent = t('nav_' + (S.view === 'editor' ? 'editor' : S.view)); go(S.view);
+    const job = await API.post(`/api/projects/${s.project.id}/psd/fill-folder`, { folder, use_llm: true });
+    toast('AI sab templates fill kar raha hai...', 'ok');
+    await waitJob(job.id, (j) => {
+      const p = document.getElementById('psdBrowse');
+      if (p) p.textContent = j.message || `Filling templates... ${j.progress || 0}%`;
     });
-    $('#micBtn').addEventListener('click', () => toggleVoiceBar(true));
-    $('#voiceClose').addEventListener('click', () => toggleVoiceBar(false));
-    $('#voiceSend').addEventListener('click', () => { const inp = $('#voiceInput'); const text = inp.value.trim(); inp.value = ''; runVoiceCommand(text); });
-    $('#voiceInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { const inp = $('#voiceInput'); const text = inp.value.trim(); inp.value = ''; runVoiceCommand(text); } });
-    $('#modalClose').addEventListener('click', closeModal);
-    $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
-    $('#quitBtn').addEventListener('click', async () => {
-      if (!window.confirm('Quit Om Studio AI Album?')) return;
-      try { await api('/shutdown', { method: 'POST', body: {} }); } catch (_) { /* ignore */ }
-      document.body.innerHTML = '<div style="padding:40px;color:#d4af37;font-family:Georgia,serif">Om Studio AI Album has stopped. You can close this window.</div>';
-    });
-    go('dashboard');
-  } catch (e) {
-    $('#view').innerHTML = `<div class="empty"><h3>${esc(t('error'))}</h3><p class="muted">${esc(e.message)}</p></div>`;
-  }
+    toast('Sab templates fill ho gaye!', 'ok');
+    s.project = await API.get(`/api/projects/${s.project.id}`);
+    renderView('psd');
+  } catch (e) { toast(e.message, 'err'); }
 }
 
-init();
+async function refillTemplate(name) {
+  const s = appState();
+  const folder = (document.getElementById('psdFolder').value || '').trim();
+  try {
+    const job = await API.post(`/api/projects/${s.project.id}/psd/fill`, { path: name, use_llm: true });
+    toast('Template dobara fill ho raha hai...', 'ok');
+    await waitJob(job.id);
+    renderView('psd');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function toggleLiveAgent(on) {
+  const s = appState();
+  const folder = (document.getElementById('psdFolder').value || '').trim();
+  try {
+    await API.post(`/api/projects/${s.project.id}/agent/live`, { enabled: on, folder: folder || undefined });
+    toast(on ? 'Live agent ON — apne aap kaam karega' : 'Live agent OFF', on ? 'ok' : 'info');
+    renderView('psd');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function tickLiveAgent() {
+  const s = appState();
+  try {
+    const r = await API.post(`/api/projects/${s.project.id}/agent/live`, { tick: true });
+    toast(r.ran ? `Live tick: ${r.filled || 0} templates updated` : 'Koi change nahi mila', 'ok');
+    s.project = await API.get(`/api/projects/${s.project.id}`);
+    renderView('psd');
+  } catch (e) { toast(e.message, 'err'); }
+}
