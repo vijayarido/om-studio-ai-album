@@ -188,8 +188,9 @@ def analyze_image(path: str) -> dict:
     """Analyse one photo. Never raises for bad files; sets 'error' instead."""
     res = {
         "error": "", "width": 0, "height": 0, "bytes": 0, "taken_at": "",
-        "phash": "", "sharpness": 0.0, "exposure": 0.0, "colorfulness": 0.0,
-        "faces": [], "face_count": 0, "face_score": 0.0, "quality": 0.0, "score": 0.0,
+        "phash": "", "sharpness": 0.0, "detail": 0.0, "exposure": 0.0, "colorfulness": 0.0,
+        "faces": [], "face_count": 0, "face_score": 0.0, "closed_eyes": 0,
+        "quality": 0.0, "score": 0.0,
     }
     try:
         res["bytes"] = os.path.getsize(path)
@@ -222,6 +223,15 @@ def analyze_image(path: str) -> dict:
         except Exception:
             var = 0.0
         res["sharpness"] = round(_clamp((math.log10(var + 1.0) - 1.0) / 2.0), 4)
+        # Contrast-normalised detail: Laplacian variance divided by image
+        # variance. A high-contrast but soft photo gets a lower value than a
+        # plain Laplacian score alone would give it (Photo Curator idea, MIT).
+        try:
+            gvar = float(np.var(gray8.astype(np.float32))) + 1.0
+            ratio = var / gvar
+            res["detail"] = round(_clamp((math.log10(ratio + 1e-6) + 2.0) / 1.5), 4)
+        except Exception:
+            res["detail"] = 0.0
 
         rg = r - g
         yb = 0.5 * (r + g) - b
@@ -233,6 +243,12 @@ def analyze_image(path: str) -> dict:
         public_faces = [{k: v for k, v in f.items() if not k.startswith("_")} for f in faces]
         res["faces"] = public_faces
         res["face_count"] = len(public_faces)
+        # Eye check: a large face where no eye is detected may have closed
+        # eyes. This is a heuristic (Haar eyes), so it only lowers the ranking
+        # score; it never deletes or auto-rejects a photo.
+        res["closed_eyes"] = sum(
+            1 for f in public_faces if (f.get("size") or 0) >= 0.10 and not f.get("eyes")
+        )
         face_score = 0.0
         if public_faces:
             face_score = public_faces[0]["score"] + 0.05 * (min(len(public_faces), 3) - 1)
@@ -270,7 +286,8 @@ def analyze_row_to_fields(analysis: dict) -> dict:
     return {
         "width": analysis["width"], "height": analysis["height"], "bytes": analysis["bytes"],
         "taken_at": analysis["taken_at"], "phash": analysis["phash"],
-        "sharpness": analysis["sharpness"], "exposure": analysis["exposure"],
+        "sharpness": analysis["sharpness"], "detail": analysis.get("detail", 0.0),
+        "closed_eyes": analysis.get("closed_eyes", 0), "exposure": analysis["exposure"],
         "colorfulness": analysis["colorfulness"],
         "faces_json": json.dumps(analysis["faces"]),
         "face_count": analysis["face_count"], "face_score": analysis["face_score"],

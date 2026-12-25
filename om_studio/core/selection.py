@@ -1,11 +1,41 @@
 """Intelligent photo selection: duplicates, quality and per-event quotas."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from .analysis import hamming
 
 DUP_HAMMING = 6
+BURST_HAMMING = 14      # wider match, only inside one burst (close EXIF time)
+BURST_SECONDS = 6.0     # photos taken within this many seconds form a burst
+CLOSED_EYE_PENALTY = 6.0
 MIN_QUALITY = 25.0
 MIN_SHARPNESS = 0.15
+
+
+def _taken_ts(photo: dict) -> float | None:
+    raw = str(photo.get("taken_at") or "").strip()
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw).timestamp()
+    except ValueError:
+        return None
+
+
+def _same_burst(a: dict, b: dict) -> bool:
+    ta, tb = _taken_ts(a), _taken_ts(b)
+    if ta is None or tb is None:
+        return False
+    return abs(ta - tb) <= BURST_SECONDS
+
+
+def _eff_score(photo: dict) -> float:
+    """Ranking score: base score, detail tie-breaker, closed-eye penalty."""
+    score = float(photo.get("score") or 0.0) + 2.0 * float(photo.get("detail") or 0.0)
+    if photo.get("closed_eyes"):
+        score -= CLOSED_EYE_PENALTY
+    return score
 
 
 def _pick_quotas(by_event: dict, remaining: int) -> dict:
@@ -50,31 +80,40 @@ def select_photos(photos: list[dict], target: int | None = None) -> dict:
     # 1) Near-duplicate groups. The keeper is the best photo in the group;
     #    rounding the score to 5-point buckets stops JPEG ringing noise from
     #    promoting a recompressed copy over its original (larger file wins ties).
-    ranked = sorted(usable, key=lambda p: p.get("score") or 0, reverse=True)
+    #    Two similar frames taken within BURST_SECONDS of each other are one
+    #    burst (wider hash match); identical hashes still match at any time.
+    ranked = sorted(usable, key=_eff_score, reverse=True)
     groups: list[dict] = []
     for p in ranked:
         ph = p.get("phash") or ""
         grp = None
         if ph:
             for g in groups:
-                if hamming(ph, g["phash"]) <= DUP_HAMMING:
+                dist = hamming(ph, g["phash"])
+                if dist <= DUP_HAMMING:
+                    grp = g
+                    break
+                if dist <= BURST_HAMMING and _same_burst(p, g["anchor"]):
                     grp = g
                     break
         if grp is not None:
             grp["items"].append(p)
         else:
-            groups.append({"phash": ph, "items": [p]})
+            groups.append({"phash": ph, "anchor": p, "items": [p]})
     dup_of: dict[int, str] = {}
+    burst_of: dict[int, str] = {}
     unique: list[dict] = []
     for g in groups:
         items = g["items"]
-        rep = max(items, key=lambda p: (round((p.get("score") or 0) / 5.0),
+        rep = max(items, key=lambda p: (round(_eff_score(p) / 5.0),
                                         p.get("bytes") or 0, -(p.get("id") or 0)))
         unique.append(rep)
         for p in items:
             if p["id"] != rep["id"]:
                 dup_of[p["id"]] = rep.get("filename", "another photo")
-    unique.sort(key=lambda p: (-(p.get("score") or 0), p["id"]))
+                if hamming(p.get("phash") or "", rep.get("phash") or "") > DUP_HAMMING:
+                    burst_of[p["id"]] = rep.get("filename", "another photo")
+    unique.sort(key=lambda p: (-_eff_score(p), p["id"]))
 
     # 2) Low quality filter.
     lowq: dict[int, str] = {}
@@ -104,7 +143,7 @@ def select_photos(photos: list[dict], target: int | None = None) -> dict:
     for p in candidates:
         by_event.setdefault(p.get("event_id") or 0, []).append(p)
     for lst in by_event.values():
-        lst.sort(key=lambda p: p.get("score") or 0, reverse=True)
+        lst.sort(key=_eff_score, reverse=True)
     quotas = _pick_quotas(by_event, max(0, target - len(locked_sel)))
     chosen: set[int] = set()
     for ev_id, lst in by_event.items():
@@ -116,7 +155,9 @@ def select_photos(photos: list[dict], target: int | None = None) -> dict:
         pid = p["id"]
         if p.get("locked"):
             continue
-        if pid in dup_of:
+        if pid in burst_of:
+            changes[pid] = ("rejected", f"Near-duplicate of {burst_of[pid]} (same burst)")
+        elif pid in dup_of:
             changes[pid] = ("rejected", f"Near-duplicate of {dup_of[pid]}")
         elif pid in lowq:
             changes[pid] = ("rejected", lowq[pid])
@@ -135,6 +176,7 @@ def select_photos(photos: list[dict], target: int | None = None) -> dict:
             "selected": len(selected_ids),
             "rejected": sum(1 for st, _ in changes.values() if st == "rejected"),
             "duplicates": len(dup_of),
+            "bursts": len(burst_of),
             "low_quality": len(lowq),
             "events": len(by_event),
         },
