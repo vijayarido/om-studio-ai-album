@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS photos (
     taken_at TEXT DEFAULT '',
     phash TEXT DEFAULT '',
     sharpness REAL DEFAULT 0,
+    detail REAL DEFAULT 0,
+    closed_eyes INTEGER DEFAULT 0,
     exposure REAL DEFAULT 0,
     colorfulness REAL DEFAULT 0,
     faces_json TEXT DEFAULT '[]',
@@ -90,8 +92,11 @@ _PHOTO_FIELDS = {
     "width", "height", "bytes", "taken_at", "phash", "sharpness", "exposure",
     "colorfulness", "faces_json", "face_count", "face_score", "quality",
     "score", "status", "locked", "event_id", "reason", "tags", "error",
-    "filename",
+    "filename", "detail", "closed_eyes",
 }
+
+# Columns added after the first release; added to older project.db files on open.
+_PHOTO_MIGRATIONS = (("detail", "REAL DEFAULT 0"), ("closed_eyes", "INTEGER DEFAULT 0"))
 
 
 def now_iso() -> str:
@@ -121,6 +126,10 @@ class ProjectStore:
     def _init_db(self) -> None:
         with self._conn() as c:
             c.executescript(_SCHEMA)
+            have = {row[1] for row in c.execute("PRAGMA table_info(photos)")}
+            for col, ddl in _PHOTO_MIGRATIONS:
+                if col not in have:
+                    c.execute(f"ALTER TABLE photos ADD COLUMN {col} {ddl}")
 
     def execute(self, sql: str, params=()) -> int:
         with self._conn() as c:
@@ -181,6 +190,8 @@ class ProjectStore:
             "analyzed": bool(self.kv_get("analyzed", False)),
             "stats": stats,
             "templates": self.kv_get("templates", []),
+            "proofing_last": self.kv_get("proofing_last"),
+            "psd_last": self.kv_get("psd_last"),
         }
 
     def stats(self) -> dict:
