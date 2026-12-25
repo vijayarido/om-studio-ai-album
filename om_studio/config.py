@@ -125,7 +125,7 @@ def normalize_album(album: dict | None) -> dict:
     out["preview_width"] = int(out["preview_width"])
     # Guard rails
     out["width_in"] = max(4.0, min(60.0, out["width_in"]))
-    out["height_in"] = max(4.0, min(40.0, out["height_in"]))
+    out["height_in"] = max(3.0, min(40.0, out["height_in"]))
     out["dpi"] = max(72, min(600, out["dpi"]))
     out["bleed_in"] = max(0.0, min(0.5, out["bleed_in"]))
     out["safe_margin_in"] = max(0.0, min(2.0, out["safe_margin_in"]))
