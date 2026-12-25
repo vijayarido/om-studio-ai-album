@@ -9,6 +9,8 @@ The agent does not need a chat message to work: once it is live, it acts.
 from __future__ import annotations
 
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 
 from ..config import projects_root
@@ -106,6 +108,7 @@ def run_tick(store, force: bool = False) -> dict:
                     "message": "Live agent is off."}
     pending = _pending_files(cfg)
     if force:
+        # Force re-fills everything in the folder.
         try:
             pending = list_psd_templates(cfg["folder"])
         except ValueError as exc:

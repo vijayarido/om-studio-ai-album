@@ -171,6 +171,7 @@ def inspect_template(path: str) -> dict:
         ph["frame_below"] = []
         ph["area_frac"] = round(ph["area"] / float(max(1, W * H)), 4)
 
+    ph_idents = {_ident(raw_layers[ph["z"]]) for ph in placeholders if ph["z"] in raw_layers}
     clipart: list[dict] = []
     for info in layers:
         if info["kind"] in NON_PHOTO_KINDS or not info["visible"]:
@@ -274,24 +275,25 @@ def fill_template_preview(template: dict, photos: list[dict], out_path: str | Pa
     by_id = {int(p["id"]): p for p in photos if p.get("id") is not None}
     phs = template.get("placeholders", [])
 
-    p_layer_by_ident = {}
+    # Match placeholder metadata to actual layers (by name, bbox and kind).
+    layer_by_ident = {}
     for layer in psd.descendants():
-        p_layer_by_ident[_ident(layer)] = layer
+        layer_by_ident[_ident(layer)] = layer
     ph_idents: set = set()
     ph_layers: list = []
     for ph in phs:
-        ident = std_ident(ph)
-        layer = p_layer_by_ident.get(ident)
+        ident = (std_ident(ph))
+        layer = layer_by_ident.get(ident)
         ph_layers.append(layer)
         if layer is not None:
             ph_idents.add(ident)
     if not ph_idents:
+        # Fall back to name-only matching when bbox drifted.
         wanted = {ph["name"] for ph in phs}
         for layer in psd.descendants():
             if layer.name in wanted and layer.kind not in NON_PHOTO_KINDS:
-                ident = _ident(layer)
-                ph_idents.add(ident)
-                p_layer_by_ident[ident] = layer
+                ph_idents.add(_ident(layer))
+                layer_by_ident[_ident(layer)] = layer
 
     base = psd.composite(layer_filter=lambda layer: _ident(layer) not in ph_idents)
     if base is None:
@@ -301,10 +303,12 @@ def fill_template_preview(template: dict, photos: list[dict], out_path: str | Pa
         base = base.resize((W, H))
     comp = base.convert("RGBA")
 
-    # Layers above the placeholders go back on top after the photos.
+    # Layers above the top-most placeholder go back on top after the photos.
     top_ph_z = max([ph.get("z", -1) for ph in phs] + [-1])
     above_idents = set()
     ph_names = {ph["name"] for ph in phs}
+    # Build the overlay from inspection data: any clipart layer listed as
+    # "above" a placeholder, plus everything whose z is above the top placeholder.
     above_keys = set()
     for c in template.get("clipart", []):
         if any(o.get("relation") == "above" for o in c.get("overlaps", [])):
@@ -337,6 +341,8 @@ def fill_template_preview(template: dict, photos: list[dict], out_path: str | Pa
             photo = next((p for p in photos if p.get("path") == pl["photo"]), None)
             if photo is None:
                 photo = {"path": pl["photo"], "id": pl.get("photo_id")}
+        if photo is None and not placements and photos:
+            photo = photos[i % len(photos)]
         if photo is None and photos:
             photo = photos[i % len(photos)]
         l, t, r, b = ph["bbox"]
