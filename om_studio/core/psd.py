@@ -38,6 +38,21 @@ def inspect_template(path: str) -> dict:
                     info["text"] = layer.text
                 except Exception:
                     info["text"] = ""
+            if layer.kind == "smartobject":
+                # Smart Object metadata helps the user see which template
+                # frames are real Smart Objects (Photoshop JSX can replace
+                # their contents while keeping the template design).
+                so_info = {}
+                try:
+                    so = layer.smart_object
+                    so_info = {
+                        "kind": str(getattr(so, "kind", "") or ""),
+                        "filename": str(getattr(so, "filename", "") or ""),
+                        "filetype": str(getattr(so, "filetype", "") or ""),
+                    }
+                except Exception:
+                    so_info = {}
+                info["smart_object"] = so_info
             layers.append(info)
             if layer.is_group():
                 walk(layer, (parent + "/" + layer.name) if parent else layer.name)
@@ -61,10 +76,14 @@ def inspect_template(path: str) -> dict:
         is_smart = info["kind"] == "smartobject"
         is_named = bool(PLACEHOLDER_WORDS.search(info["name"] or ""))
         if is_smart or is_named:
-            placeholders.append({
+            ph = {
                 "name": info["name"], "kind": info["kind"], "bbox": info["bbox"],
                 "aspect": round(aspect, 3), "parent": info["parent"],
-            })
+                "source": "smart" if is_smart else "name",
+            }
+            if is_smart:
+                ph["smart_object"] = info.get("smart_object") or {}
+            placeholders.append(ph)
     placeholders.sort(key=lambda ph: (ph["bbox"][1], ph["bbox"][0]))
     for i, ph in enumerate(placeholders):
         ph["label"] = f"Photo {i + 1}: {ph['name']}"
