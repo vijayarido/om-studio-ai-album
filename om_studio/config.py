@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_NAME = "Om Studio AI Album"
 APP_ID = "om-studio-ai-album"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 # Layout design space. 100 units = 1 inch, tuned for a 36 x 12 in spread.
 UNIT_W = 3600
@@ -125,7 +125,7 @@ def normalize_album(album: dict | None) -> dict:
     out["preview_width"] = int(out["preview_width"])
     # Guard rails
     out["width_in"] = max(4.0, min(60.0, out["width_in"]))
-    out["height_in"] = max(3.0, min(40.0, out["height_in"]))
+    out["height_in"] = max(4.0, min(40.0, out["height_in"]))
     out["dpi"] = max(72, min(600, out["dpi"]))
     out["bleed_in"] = max(0.0, min(0.5, out["bleed_in"]))
     out["safe_margin_in"] = max(0.0, min(2.0, out["safe_margin_in"]))
