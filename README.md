@@ -3,6 +3,7 @@
 **AI wedding album designer for Windows 10/11.** Import a wedding photo folder and the agent scans every photo, removes near-duplicates and soft shots, groups the wedding story by event, selects the best photos per event, designs 36 × 12 in spreads in 8 styles, checks quality, and exports JPG, PDF and layered PSD.
 
 > हिंदी में शुरुआती गाइड: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+> v1.2.0 अपग्रेड गाइड (नया layered PSD): [docs/UPGRADE_v1.2.md](docs/UPGRADE_v1.2.md)
 > v1.1.0 अपग्रेड गाइड: [docs/UPGRADE_v1.1.md](docs/UPGRADE_v1.1.md)
 > ईमानदार स्थिति (क्या पूरा है, क्या बीटा/अधूरा है): [PROGRESS.md](PROGRESS.md)
 
@@ -24,7 +25,7 @@ Ready EXEs are also attached to tagged Releases (`v*`). The EXE opens the app in
 | **Photo Library** | Grid with status/event/search filters, ✓ select, ✕ reject, ↺ reset. Manual decisions are locked and kept when selection runs again. |
 | **AI Creative Designer** | Style gallery + style suggestion (built-in offline rules, or optional configured FreeLLMAPI / Ollama / OpenAI-compatible endpoint). |
 | **PSD Template Filler** | Reads real PSD/PSB files with `psd-tools`, finds Smart Objects and layers named like `Photo 1` / `Image 1`, fills a flattened preview, and generates an Adobe ExtendScript (JSX) for Photoshop 2023. Optional "Run in Photoshop" button (beta). |
-| **Layered PSD export** | Real layered PSD without Photoshop: Background + one RGBA layer per photo + Graphics (text/frames) layer. Validated with `psd-tools`. |
+| **Layered PSD export** | Real layered PSD without Photoshop, built for layer-by-layer editing in Photoshop. Layer groups (bottom → top): **Background** (gradient + decor), **Photos** (one layer per photo, named with its file name), **Overlays** (title shade + one frame/empty-slot layer per slot), **Text** (title and subtitle each on its own layer). Unicode names (Hindi/Gujarati), unique layer IDs, ZIP-compressed layer channels. Validated with `psd-tools` (composite matches the preview within 1 level). |
 | **Quality Control** | Resolution vs DPI, blur, exposure, face cropped by frame, face on the center gutter, empty slots, repeated photos, safe margin, long titles, bleed, ICC profile. JSON + Markdown reports are saved in `reports/`. |
 | **Export** | JPG (quality 95), PNG, print PDF (one page per spread), layered PSD, project backup ZIP. Optional CMYK JPG with an ICC profile set in Settings. |
 | **Agents** | 11 specialist agents coordinated by one orchestrator: Project Manager, Photo Analysis, Face & People, Wedding Story, Album Selection, Creative Design, Background Design, Photoshop, Quality Control, Export, Browser. Every action is logged in the project database and shown in the Agent Control Center. |
@@ -106,10 +107,10 @@ om_studio/
   resources/fonts/          DejaVu Serif/Sans (bundled, see licence note)
 scripts/                    fetch_resources.py, make_demo_photos.py, make_icon.py
 tests/                      pytest: core pipeline, styles, PSD round-trip, face cascades, voice, API flow, assistant chat
-docs/                       phase-1 inspection, architecture, user guide, v1.1 upgrade guide
+docs/                       phase-1 inspection, architecture, user guide, v1.1 and v1.2 upgrade guides
 ```
 
-## Honest limitations (v1.1.0)
+## Honest limitations (v1.2.0)
 
 - **Not tested with real wedding photos or a real Photoshop 2023 installation** in the build environment (Linux VM). The pipeline is tested on synthetic photos (scores, duplicates, events, styles, QC, exports). Photoshop detection/launch and the generated JSX are **beta** until tested on your Windows PC.
 - **"Omni Browser"**: the guide names "Omni Browser" but gives no API. No public integration could be verified, so the Browser Agent uses the **Chrome DevTools Protocol** (Edge/Chrome with remote debugging). It works with any CDP-capable browser; tested only for the "not connected" error path.
@@ -117,10 +118,10 @@ docs/                       phase-1 inspection, architecture, user guide, v1.1 u
 - **AI providers**: optional, configured by you. Default is a free offline rule engine. FreeLLMAPI / Ollama / OpenAI-compatible live calls were **not tested against a running server** in the build VM (no router or keys there). The LLM path is covered by tests with a mocked model reply (JSON plan parsing, action whitelist, fallback to rules on error), and every command is also handled by the offline rules. The LLM only plans whitelisted app actions; it cannot run code or touch files outside the app. No image-generation model is bundled and no model is downloaded automatically.
 - **Voice typing** uses the browser Web Speech API (Edge/Chrome, internet needed) and was **not tested with a real microphone** in the build VM; typed chat always works and is tested.
 - **PSD-from-template**: the flat preview is a preview, not a PSD. The editable PSD comes from the Photoshop JSX script (beta). PSD files are never faked or renamed from JPG/PNG.
-- **Layered PSD export**: photos are separate layers, but text is a raster layer inside the Graphics layer (not editable text). Template fill via JSX updates text/smart objects in Photoshop (beta).
+- **Layered PSD export**: every photo, frame, scrim, title and subtitle is its own layer inside groups, but text layers are **raster layers** with the text in the layer name (not live Photoshop Type layers). Photo shapes are baked into layer transparency (no layer masks). Photoshop could not be launched in the build VM, so the PSD files are verified with `psd-tools` (layer tree, names, IDs, pixel composite) and not opened in a real Photoshop; ZIP layer channels are supported by Photoshop CS and later per the PSD specification.
 - **Print readiness is not certified.** QC warns when bleed is 0 or no ICC profile is configured. CMYK export requires your own ICC profile.
 - **Event detection** uses time gaps from EXIF (fallback: file time). Labels are generic time-of-day names; photos without metadata share one event.
-- **300 DPI full-size export is heavy** (e.g. 10800 × 3600 px per spread, layered PSD ~150 MB per spread) and can take minutes. Previews stay at 1200 × 400 px.
+- **300 DPI full-size export is heavy** (e.g. 10800 × 3600 px per spread): a spread render plus layered PSD takes about 10 s and ~160 MB in the build VM (measured on synthetic photos), and can take longer on slower PCs. Previews stay at 1200 × 400 px.
 - **EXE is unsigned**, and speech recognition availability depends on the browser/OS. Voice typing needs internet in Edge/Chrome (Web Speech API) and microphone permission; typed chat always works.
 - The PC inspection described in the guide (hardware, Photoshop, `One Click Album 2024`, disk) is performed by **System Check inside the app on your PC**; the build machine cannot see your PC.
 
