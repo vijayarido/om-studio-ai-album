@@ -12,6 +12,7 @@ from pathlib import Path
 from .. import jobs
 from ..config import load_settings
 from ..core import export as core_export
+from ..core import proofing as core_proofing
 from ..core import qc as core_qc
 from ..core import voice as core_voice
 from ..core.ai_providers import suggest_style as core_suggest_style
@@ -161,7 +162,8 @@ def select_project(store, target: int | None = None) -> dict:
     summary = res["summary"]
     store.history("Photo selection",
                   f"selected={summary['selected']} rejected={summary['rejected']} "
-                  f"duplicates={summary['duplicates']} low_quality={summary['low_quality']} target={summary['target']}")
+                  f"duplicates={summary['duplicates']} bursts={summary.get('bursts', 0)} "
+                  f"low_quality={summary['low_quality']} target={summary['target']}")
     log(store, "selection", "select", "ok",
         f"Selected {summary['selected']} of {len(photos)}; rejected {summary['duplicates']} near-duplicates, "
         f"{summary['low_quality']} low-quality photos")
@@ -185,6 +187,16 @@ def highlight_couple(store) -> dict:
     log(store, "selection", "highlight_couple", "ok", f"{len(couple)} photos with 2+ faces selected")
     store.touch()
     return {"selected": len(couple), "photos": [int(p["id"]) for p in couple]}
+
+
+def export_proofing_project(store, quota: int = 0, title: str | None = None,
+                            only_selected: bool = False) -> dict:
+    return core_proofing.export_proofing(store, quota=quota, title=title,
+                                         only_selected=only_selected)
+
+
+def import_proofing_picks(store, payload: dict) -> dict:
+    return core_proofing.import_client_picks(store, payload)
 
 
 # ---- Phase: design / suggest ---------------------------------------------------
