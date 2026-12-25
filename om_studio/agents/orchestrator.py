@@ -12,6 +12,7 @@ from pathlib import Path
 from .. import jobs
 from ..config import load_settings
 from ..core import export as core_export
+from ..core import live_agent as core_live
 from ..core import proofing as core_proofing
 from ..core import qc as core_qc
 from ..core import voice as core_voice
@@ -24,8 +25,10 @@ from ..core.folders import copy_originals, iter_images
 from ..core.imaging import make_thumbnail
 from ..core.layouts import STYLES, get_style
 from ..core.photoshop import build_fill_jsx, detect_photoshop, open_file_in_photoshop
-from ..core.psd import fill_template_preview, inspect_template
+from ..core.psd import fill_template_preview, inspect_template, list_psd_templates
 from ..core.psd_writer import spread_layers_for_psd, write_psd
+from ..core.template_agent import (display_rect, inspect_folder, plan_album_fill,
+                                   template_brief)
 from ..core.render import render_spread_preview
 from ..core.selection import select_photos as core_select
 from ..store import now_iso, open_project
@@ -47,6 +50,8 @@ AGENTS = [
      "desc": "Builds gradients, vignettes, floral, geometric and ring decorations."},
     {"id": "photoshop", "name": "Photoshop Agent",
      "desc": "Inspects PSD/PSB templates and drives Photoshop with generated scripts."},
+    {"id": "psd_album_agent", "name": "Smart Template Album Agent",
+     "desc": "Browses PSD template folders, picks the right photo per frame, fits every photo inside its frame, keeps frames/clipart above photos and frames faces safely. Runs live when switched on."},
     {"id": "qc", "name": "Quality Control Agent",
      "desc": "Checks resolution, blur, faces, gutter, duplicates and print specs."},
     {"id": "export", "name": "Export Agent",
@@ -266,78 +271,247 @@ def run_auto_pipeline(project_id: str, job, target: int | None = None,
 
 def _template_summary(tpl: dict, layers: bool = False) -> dict:
     out = {
-        "path": tpl["path"], "filename": tpl["filename"], "width": tpl["width"],
-        "height": tpl["height"], "placeholder_count": len(tpl["placeholders"]),
+        "path": tpl["path"], "filename": tpl["filename"], "folder": tpl.get("folder", ""),
+        "width": tpl["width"], "height": tpl["height"],
+        "placeholder_count": len(tpl["placeholders"]),
         "placeholders": tpl["placeholders"], "layer_count": len(tpl["layers"]),
+        "clipart_count": len(tpl.get("clipart", [])),
+        "text_count": len(tpl.get("texts", [])),
+        "size": tpl.get("size"), "mtime": tpl.get("mtime"),
     }
     if layers:
         out["layers"] = tpl["layers"]
+        out["clipart"] = tpl.get("clipart", [])
+        out["texts"] = tpl.get("texts", [])
     return out
+
+
+def _save_template(store, tpl: dict, quiet: bool = False) -> None:
+    files = list_psd_templates(tpl["folder"]) if tpl.get("folder") and Path(tpl["folder"]).is_dir() else []
+    meta = next((f for f in files if f["path"] == tpl["path"]), {})
+    templates = [t for t in (store.kv_get("templates", []) or []) if t.get("path") != tpl["path"]]
+    templates.append({
+        "path": tpl["path"], "filename": tpl["filename"], "folder": tpl.get("folder", ""),
+        "width": tpl["width"], "height": tpl["height"],
+        "placeholders": tpl["placeholders"], "layer_count": len(tpl["layers"]),
+        "clipart_count": len(tpl.get("clipart", [])), "text_count": len(tpl.get("texts", [])),
+        "size": meta.get("size"), "mtime": meta.get("mtime"),
+        "inspected_at": now_iso(),
+    })
+    store.kv_set("templates", templates[-500:])
+    if not quiet:
+        store.history("PSD template inspected",
+                      f"{tpl['filename']}: {len(tpl['layers'])} layers, "
+                      f"{len(tpl['placeholders'])} placeholder(s), "
+                      f"{len(tpl.get('clipart', []))} clipart/frame layer(s)")
+    log(store, "photoshop", "inspect_template", "ok",
+        f"{tpl['filename']}: {len(tpl['placeholders'])} placeholder(s), "
+        f"{sum(1 for ph in tpl['placeholders'] if ph.get('frame_above'))} with frames above")
 
 
 def inspect_template_for_project(store, path: str) -> dict:
     tpl = inspect_template(path)
-    templates = [t for t in (store.kv_get("templates", []) or []) if t.get("path") != tpl["path"]]
-    templates.append({
-        "path": tpl["path"], "filename": tpl["filename"], "width": tpl["width"],
-        "height": tpl["height"], "placeholders": tpl["placeholders"],
-        "layer_count": len(tpl["layers"]), "inspected_at": now_iso(),
-    })
-    store.kv_set("templates", templates[-20:])
-    store.history("PSD template inspected",
-                  f"{tpl['filename']}: {len(tpl['layers'])} layers, {len(tpl['placeholders'])} placeholders")
-    log(store, "photoshop", "inspect_template", "ok",
-        f"{tpl['filename']}: {len(tpl['placeholders'])} placeholder(s) found")
+    _save_template(store, tpl)
     store.touch()
     return _template_summary(tpl, layers=True)
 
 
-def fill_template_project(store, template_path: str | None = None, job=None) -> dict:
+def browse_templates_for_project(store, folder: str) -> dict:
+    """Browse a whole PSD template folder and inspect every template in it."""
+    folder = str(folder or "").strip()
+    if not folder:
+        raise ValueError("Give the PSD template folder path.")
+    log(store, "psd_album_agent", "browse_folder", "running", f"folder={folder}")
+    inspected, errors = inspect_folder(folder)
+    for tpl in inspected:
+        _save_template(store, tpl, quiet=True)
+    folders = [f for f in (store.kv_get("template_folders", []) or []) if f != folder]
+    folders.append(folder)
+    store.kv_set("template_folders", folders[-20:])
+    store.kv_set("template_folder", folder)
+    store.history("PSD template folder browsed",
+                  f"{folder}: {len(inspected)} template(s) inspected, {len(errors)} failed")
+    log(store, "psd_album_agent", "browse_folder", "ok" if not errors else "warn",
+        f"{folder}: {len(inspected)} template(s), "
+        f"{sum(len(t['placeholders']) for t in inspected)} photo frame(s), {len(errors)} failed")
+    store.touch()
+    return {"folder": folder, "total": len(inspected),
+            "placeholders": sum(len(t["placeholders"]) for t in inspected),
+            "templates": [_template_summary(t) for t in inspected], "errors": errors}
+
+
+def _output_stem(path: str) -> str:
+    import re as _re
+    stem = _re.sub(r"[^A-Za-z0-9._-]+", "_", Path(path).stem).strip("_-") or "template"
+    return stem[:80]
+
+
+def _fill_inspected(store, tpl: dict, photos: list[dict], use_llm: bool = True,
+                    quiet: bool = False) -> dict:
+    """Smart-fill one inspected template: preview + JSX, clipped inside frames."""
+    if not tpl["placeholders"]:
+        raise ValueError(
+            "No photo placeholders found. Use Smart Object layers or name photo layers like 'Photo 1'."
+        )
+    settings = load_settings()
+    plan = plan_album_fill(tpl, photos, settings, use_llm=use_llm)
+    placements = plan["placements"]
+    # Add template-pixel display rectangles for the Photoshop JSX.
+    jsx_placements = []
+    for pl in placements:
+        photo = next((p for p in photos if int(p.get("id") or -1) == int(pl["photo_id"])), None)
+        disp = display_rect(photo, pl["bbox"], pl.get("zoom") or 1.0,
+                            pl.get("fx"), pl.get("fy")) if photo else None
+        jsx_placements.append({**pl, "display": disp})
+    stem = _output_stem(tpl["path"])
+    tpl_preview = store.root / "generated_assets" / "templates" / f"{stem}.jpg"
+    res = fill_template_preview(tpl, photos, tpl_preview, placements=placements)
+    # Keep a stable copy as the "last" preview for the PSD page.
+    last_preview = store.root / "generated_assets" / "psd_template_preview.jpg"
+    try:
+        last_preview.write_bytes(tpl_preview.read_bytes())
+    except OSError:
+        pass
+    out_psd = store.root / "photoshop" / f"{stem}_filled.psd"
+    jsx = build_fill_jsx(tpl["path"], str(out_psd), jsx_placements,
+                         export_dir=str(store.root / "previews"))
+    jsx_path = store.root / "photoshop" / f"{stem}_fill.jsx"
+    jsx_path.write_text(jsx, encoding="utf-8")
+    by_id = {pl.get("photo_id"): pl for pl in placements}
+    for pl in res["placements"]:
+        src = by_id.get(pl.get("photo_id")) or {}
+        pl["slot_class"] = src.get("slot_class", "")
+        pl["decided_by"] = src.get("decided_by", "builtin")
+        if src.get("reason"):
+            pl["reason"] = src["reason"]
+    last = {
+        "ts": now_iso(),
+        "template": {"path": tpl["path"], "filename": tpl["filename"],
+                     "width": tpl["width"], "height": tpl["height"],
+                     "folder": tpl.get("folder", "")},
+        "preview": str(last_preview.relative_to(store.root)),
+        "template_preview": str(tpl_preview.relative_to(store.root)),
+        "template_preview_name": tpl_preview.name,
+        "jsx": str(jsx_path.relative_to(store.root)),
+        "photoshop_output": str(out_psd.relative_to(store.root)),
+        "placements": res["placements"],
+        "placements_count": len(res["placements"]),
+        "overlay_layers": res.get("overlay_layers", 0),
+        "plan": {"provider": plan["provider"], "used_llm": plan["used_llm"],
+                 "note": plan["note"], "checks": plan["checks"],
+                 "clipart_plan": plan["clipart_plan"]},
+    }
+    if not quiet:
+        store.history("PSD template filled (smart preview + script)",
+                      f"{tpl['filename']}: {len(placements)} frame(s), "
+                      f"provider={plan['provider']}, faces_cut={plan['checks']['faces_cut']}, "
+                      "frames/clipart kept above photos, JSX saved")
+        log(store, "psd_album_agent", "fill_template", "ok",
+            f"{template_brief(tpl)} - {plan['checks']['placed']} photo(s) placed, "
+            f"{plan['checks']['faces_cut']} face(s) cut, decision={plan['provider']}")
+        log(store, "photoshop", "fill_template", "ok",
+            f"{tpl['filename']}: clipped preview generated; smart JSX ready at {last['jsx']} "
+            "(run in Photoshop 2023 to create the PSD)")
+    return last
+
+
+def fill_template_project(store, template_path: str | None = None, job=None,
+                          use_llm: bool = True, quiet: bool = False) -> dict:
     if template_path:
         tpl = inspect_template(template_path)
-        inspect_template_for_project(store, template_path)
+        _save_template(store, tpl, quiet=quiet)
     else:
         templates = store.kv_get("templates", []) or []
         if not templates:
             raise ValueError("Inspect a PSD template first.")
         tpl = inspect_template(templates[-1]["path"])
-    if not tpl["placeholders"]:
-        raise ValueError(
-            "No photo placeholders found. Use Smart Object layers or name photo layers like 'Photo 1'."
-        )
     photos = store.photos(status="selected") or store.photos()
     if not photos:
         raise ValueError("No photos available. Scan the wedding folder first.")
     if job:
-        job.update(15, f"Filling {len(tpl['placeholders'])} placeholders for the preview...")
-    preview = store.root / "generated_assets" / "psd_template_preview.jpg"
-    res = fill_template_preview(tpl, photos, preview)
-    if job:
-        job.update(60, "Generating Photoshop script (JSX)...")
-    stem = Path(tpl["path"]).stem
-    out_psd = store.root / "photoshop" / f"{stem}_filled.psd"
-    jsx = build_fill_jsx(tpl["path"], str(out_psd), res["placements"],
-                         export_dir=str(store.root / "previews"))
-    jsx_path = store.root / "photoshop" / f"{stem}_fill.jsx"
-    jsx_path.write_text(jsx, encoding="utf-8")
-    last = {
-        "ts": now_iso(),
-        "template": {"path": tpl["path"], "filename": tpl["filename"],
-                     "width": tpl["width"], "height": tpl["height"]},
-        "preview": str(preview.relative_to(store.root)),
-        "jsx": str(jsx_path.relative_to(store.root)),
-        "photoshop_output": str(out_psd.relative_to(store.root)),
-        "placements": res["placements"],
-    }
+        job.update(15, f"Smart agent is inspecting {tpl['filename']} ({len(tpl['placeholders'])} frame(s))...")
+    last = _fill_inspected(store, tpl, photos, use_llm=use_llm, quiet=quiet)
     store.kv_set("psd_last", last)
-    store.history("PSD template filled (preview + script)",
-                  f"{tpl['filename']}: {len(tpl['placeholders'])} placeholders, preview generated, JSX script saved")
-    log(store, "photoshop", "fill_template", "ok",
-        f"{tpl['filename']}: preview generated; JSX script ready at {last['jsx']} (run in Photoshop 2023 to create the PSD)")
     store.touch()
     if job:
-        job.update(98, "Template preview and JSX script are ready.")
+        job.update(98, "Template preview and smart JSX script are ready.")
     return last
+
+
+def fill_template_folder_project(store, folder: str, job=None, only_new: bool = False,
+                                 use_llm: bool = True) -> dict:
+    """Browse a folder and smart-fill ALL templates in it with the client's photos."""
+    folder = str(folder or "").strip() or str(store.kv_get("template_folder") or "").strip()
+    if not folder:
+        raise ValueError("Give the PSD template folder path.")
+    photos = store.photos(status="selected") or store.photos()
+    if not photos:
+        raise ValueError("No photos available. Scan the wedding folder first.")
+    files = list_psd_templates(folder)
+    if not files:
+        raise ValueError(f"No PSD/PSB templates found in {folder}")
+    total = len(files)
+    log(store, "psd_album_agent", "fill_folder", "running",
+        f"folder={folder} templates={total} photos={len(photos)}")
+    if job:
+        job.update(2, f"Browsing template folder: {total} template(s) found.")
+    results, errors = [], []
+    for i, f in enumerate(files):
+        try:
+            if job:
+                job.update(int(4 + 90 * i / max(1, total)),
+                           f"[{i + 1}/{total}] Inspecting {f['filename']}...")
+            tpl = inspect_template(f["path"])
+            tpl["size"], tpl["mtime"] = f["size"], f["mtime"]
+            _save_template(store, tpl, quiet=True)
+            if job:
+                job.update(int(4 + 90 * (i + 0.5) / max(1, total)),
+                           f"[{i + 1}/{total}] Filling {f['filename']} "
+                           f"({len(tpl['placeholders'])} frame(s))...")
+            last = _fill_inspected(store, tpl, photos, use_llm=use_llm, quiet=True)
+            results.append({"filename": f["filename"], "path": f["path"],
+                            "preview": last["template_preview"],
+                            "preview_name": last["template_preview_name"],
+                            "jsx": last["jsx"], "placements": last["placements_count"],
+                            "faces_cut": last["plan"]["checks"]["faces_cut"],
+                            "provider": last["plan"]["provider"],
+                            "placements_detail": last["placements"]})
+            if results:
+                store.kv_set("psd_last", last)
+        except Exception as exc:
+            errors.append({"filename": f["filename"], "path": f["path"], "error": str(exc)})
+            log(store, "psd_album_agent", "fill_folder", "error", f"{f['filename']}: {exc}")
+    batch = {
+        "ts": now_iso(), "folder": folder, "total": total, "done": len(results),
+        "failed": len(errors), "results": results, "errors": errors,
+        "photos": len(photos),
+    }
+    store.kv_set("psd_batch", batch)
+    store.kv_set("template_folder", folder)
+    store.history("PSD template folder filled",
+                  f"{folder}: {len(results)}/{total} template(s) filled, {len(errors)} failed")
+    log(store, "psd_album_agent", "fill_folder", "ok" if not errors else "warn",
+        f"{folder}: {len(results)}/{total} template(s) filled with the client photos, "
+        f"{sum(r['faces_cut'] for r in results)} face(s) cut across all templates")
+    store.touch()
+    if job:
+        job.update(99, f"Filled {len(results)}/{total} template(s).")
+    return batch
+
+
+# ---- Live agent (always-on template watcher) -----------------------------------
+
+def set_live_agent(store, enabled: bool | None = None, folder: str | None = None,
+                   interval: int | None = None) -> dict:
+    return core_live.set_live(store, enabled=enabled, folder=folder, interval=interval)
+
+
+def live_agent_status(store) -> dict:
+    return core_live.live_status(store)
+
+
+def run_live_tick(store, force: bool = False) -> dict:
+    return core_live.run_tick(store, force=force)
 
 
 def open_spread_in_photoshop(store, spread_id: int) -> dict:
@@ -450,6 +624,35 @@ def voice_command(project_id: str, text: str, spread_id: int | None = None) -> d
             result = open_spread_in_photoshop(store, spread_id)
             if not result.get("started"):
                 error = result.get("error", "Photoshop could not be opened.")
+            action = {"type": "reload_project"}
+        elif intent == "browse_templates":
+            if not store:
+                raise ValueError("Open a project first.")
+            folder = params.get("folder") or str(store.kv_get("template_folder") or "")
+            if not folder:
+                raise ValueError("Template folder batao (Settings/PSD page) ya command me path do.")
+            result = browse_templates_for_project(store, folder)
+            action = {"type": "reload_project"}
+        elif intent == "fill_folder":
+            if not store:
+                raise ValueError("Open a project first.")
+            folder = params.get("folder") or str(store.kv_get("template_folder") or "")
+            if not folder:
+                raise ValueError("Pehle template folder browse karo ya path do.")
+            job = jobs.start_job("psd_folder_fill", project_id,
+                                 lambda j: fill_template_folder_project(store, folder, job=j))
+            result = {"job_id": job.id, "folder": folder}
+            action = {"type": "job", "job_id": job.id}
+        elif intent == "agent_live":
+            if not store:
+                raise ValueError("Open a project first.")
+            enabled = params.get("enabled", True)
+            folder = params.get("folder") or str(store.kv_get("template_folder") or "")
+            if enabled and not folder and not store.kv_get("template_folder"):
+                raise ValueError("Live agent ke liye pehle PSD template folder set karo.")
+            if enabled and folder:
+                browse_templates_for_project(store, folder)
+            result = core_live.set_live(store, enabled=enabled, folder=folder or None)
             action = {"type": "reload_project"}
         elif intent == "highlight_couple":
             if not store:
