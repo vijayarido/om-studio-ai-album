@@ -245,6 +245,34 @@ def create_app() -> FastAPI:
     def project_highlight_couple(pid: str):
         return orch.highlight_couple(_store(pid))
 
+    # ---- client proofing (offline HTML gallery + picks import) -------------------------
+    @app.post("/api/projects/{pid}/proofing/export")
+    def proofing_export(pid: str, body: dict = Body(default={})):
+        st = _store(pid)
+        try:
+            quota = int(body.get("quota") or 0)
+        except (TypeError, ValueError):
+            raise ValueError("Quota must be a number (0 = unlimited).")
+        title = body.get("title")
+        return orch.export_proofing_project(
+            st, quota=quota, title=(str(title) if title else None),
+            only_selected=bool(body.get("only_selected", False)),
+        )
+
+    @app.get("/api/projects/{pid}/proofing/file")
+    def proofing_file(pid: str):
+        st = _store(pid)
+        p = st.root / "proofing" / "client_proofing.html"
+        if not p.exists():
+            raise HTTPException(status_code=404, detail="No client gallery yet. Create one first.")
+        return FileResponse(p, filename="client_proofing.html", media_type="text/html")
+
+    @app.post("/api/projects/{pid}/proofing/import")
+    def proofing_import(pid: str, body: dict = Body(default={})):
+        st = _store(pid)
+        payload = body.get("payload") if isinstance(body.get("payload"), dict) else body
+        return orch.import_proofing_picks(st, payload)
+
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str):
         data = jobs.get_job(job_id)
