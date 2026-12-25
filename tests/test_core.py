@@ -68,10 +68,15 @@ def test_scan_select_design_export(tmp_path, monkeypatch, demo_folder):
     psd_path = next((run_dir / "psd").glob("spread_01.psd"))
     psd = PSDImage.open(psd_path)
     assert (psd.width, psd.height) == (1200, 400)
-    names = [l.name for l in psd]
-    assert names[0] == "Background"
-    assert any(n.startswith("Photo 01") for n in names)
-    assert any(n.startswith("Graphics") for n in names)
+    # Top-level layers bottom -> top: Background, Photos group, Overlays group, Text group.
+    assert [l.name for l in psd] == ["Background", "Photos", "Overlays", "Text"]
+    photos_group = list(psd)[1]
+    assert photos_group.is_group()
+    all_layers = list(psd.descendants())
+    assert any(l.name.startswith("Photo 01") for l in all_layers)
+    assert any(l.name.startswith("Title - ") for l in all_layers)
+    assert any(l.name.startswith("Subtitle - ") for l in all_layers)
+    assert any(l.name.startswith("Scrim") for l in all_layers)
     composite = psd.composite()
     assert composite.size == (1200, 400)
     backup = next(run_dir.glob("backup_*.zip"))
@@ -93,12 +98,16 @@ def test_all_styles_render(tmp_path, monkeypatch, demo_folder):
         img = render.render_spread(album, style, spread, photos, width_px=1200)
         assert img.size[0] == 1200
         assert 400 <= img.size[1] <= 420  # 3:1 with 0.125 in bleed
-    # Layered render matches flattened render size.
+    # Layered render matches flattened render size and exposes separate overlays.
     style = layouts.get_style("traditional_floral")
     spread = {"style": style["id"], "title": "Test", "subtitle": "Evening", "slots": []}
     layers = render.render_layers(album, style, spread, photos, width_px=600)
     assert layers["final"].size == layers["size"]
     assert layers["graphics"].getbbox() is not None  # title text drawn
+    overlay_names = [l["name"] for l in layers["overlays"]]
+    assert "Title - Test" in overlay_names and "Subtitle - Evening" in overlay_names
+    assert sum(1 for n in overlay_names if n.startswith("Frame ")) >= 3  # 3 empty slots + 3 frames
+    assert all(l["group"] in ("Overlays", "Text") for l in layers["overlays"])
 
 
 def test_psd_writer_roundtrip(tmp_path):
@@ -117,6 +126,66 @@ def test_psd_writer_roundtrip(tmp_path):
     assert comp.getpixel((10, 10)) == (20, 30, 60)
     r, g, b = comp.getpixel((60, 30))
     assert r > 90 and b < 70
+
+
+def test_psd_writer_groups_unicode_and_composite(tmp_path):
+    """Groups, Unicode names, unique layer ids and exact layer stacking."""
+    bg = Image.new("RGBA", (200, 100), (10, 20, 30, 255))
+    p1 = Image.new("RGBA", (40, 40), (220, 40, 40, 255))
+    p2 = Image.new("RGBA", (40, 40), (40, 200, 60, 255))
+    txt = Image.new("RGBA", (60, 20), (0, 0, 0, 0))
+    txt.paste((255, 255, 255, 255), (0, 0, 60, 10))
+    out = write_psd(tmp_path / "layers.psd", 200, 100, [
+        {"name": "Background", "left": 0, "top": 0, "image": bg},
+        {"name": "Photo 01 - शादी.jpg", "left": 10, "top": 10, "image": p1, "group": "Photos"},
+        {"name": "Photo 02 - રમેશ.jpg", "left": 80, "top": 10, "image": p2, "group": "Photos"},
+        {"name": "Title - हैलो", "left": 20, "top": 70, "image": txt, "group": "Text"},
+    ], dpi=300)
+    psd = PSDImage.open(out)
+    assert [l.name for l in psd] == ["Background", "Photos", "Text"]
+    photos = list(psd)[1]
+    assert photos.is_group()
+    assert [l.name for l in photos] == ["Photo 01 - शादी.jpg", "Photo 02 - રમેશ.jpg"]
+    ids = [l.layer_id for l in psd.descendants() if l.layer_id is not None]
+    assert len(ids) == len(set(ids)) and len(ids) >= 4  # unique Photoshop layer ids
+    comp = psd.composite().convert("RGB")
+    assert comp.getpixel((5, 5)) == (10, 20, 30)      # background
+    assert comp.getpixel((15, 15)) == (220, 40, 40)   # photo 01
+    assert comp.getpixel((85, 15)) == (40, 200, 60)   # photo 02
+    assert comp.getpixel((25, 72)) == (255, 255, 255)  # text layer on top
+    # Each layer must keep its own pixels (layer-by-layer editing works).
+    assert psd[1][0].topil().convert("RGB").getpixel((5, 5)) == (220, 40, 40)
+    assert psd[1][1].topil().convert("RGB").getpixel((5, 5)) == (40, 200, 60)
+
+
+def test_spread_psd_layers_match_preview(tmp_path, demo_folder):
+    """PSD composite from layers must match the flat preview render."""
+    from om_studio.core.layouts import get_style
+    from om_studio.core.psd_writer import spread_layers_for_psd
+    style = get_style("royal_editorial")
+    photos = {}
+    for i, color in ((1, (180, 60, 50)), (2, (50, 120, 180))):
+        p = tmp_path / f"p{i}.png"
+        Image.new("RGB", (500, 350), color).save(p)
+        photos[i] = {"path": str(p), "faces_json": "[]", "filename": f"foto {i}.jpg"}
+    album = {"width_in": 9, "height_in": 3, "dpi": 150, "bleed_in": 0}
+    spread = {"style": style["id"], "title": "Aarav & Ananya", "subtitle": "Shaadi",
+              "slots": [{"photo_id": 1}, {"photo_id": 2}, {}, {}]}
+    rendered = render.render_layers(album, style, spread, photos, width_px=600)
+    layers = spread_layers_for_psd(rendered)
+    out = write_psd(tmp_path / "spread.psd", rendered["size"][0], rendered["size"][1],
+                    layers, dpi=150)
+    psd = PSDImage.open(out)
+    assert [l.name for l in psd] == ["Background", "Photos", "Overlays", "Text"]
+    comp = psd.composite().convert("RGB")
+    final = rendered["final"].convert("RGB")
+    import numpy as np
+    diff = abs(np.asarray(comp).astype(int) - np.asarray(final).astype(int))
+    assert diff.max() <= 2, f"PSD composite differs from preview: {diff.max()}"
+    # Layer order matters: text must sit above the photos.
+    names = [l.name for l in psd.descendants()]
+    assert names.index("Title - Aarav & Ananya") > max(
+        i for i, n in enumerate(names) if n.startswith("Photo "))
 
 
 def test_voice_commands():
