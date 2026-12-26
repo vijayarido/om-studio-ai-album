@@ -14,12 +14,15 @@ datas += collect_data_files("cv2", includes=["data/*.xml"])
 hiddenimports = (
     collect_submodules("uvicorn")
     + collect_submodules("psd_tools")
-    + ["h11", "tkinter", "tkinter.filedialog"]
+    # psd-tools imports these lazily for layer effects/vector shapes.
+    + ["h11", "tkinter", "tkinter.filedialog", "aggdraw",
+       "scipy", "scipy.ndimage", "scipy.interpolate", "scipy.spatial"]
 )
 
 a = Analysis(
     ["run.py"],
     pathex=[],
+    binaries=[],
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
