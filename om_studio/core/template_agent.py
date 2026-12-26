@@ -5,20 +5,27 @@ The agent reads every template (placeholders, frames, clipart, text), then:
      size of the frame, no photo used twice, story order),
   2. frames every photo (zoom + focus) so faces are not cut and the subject
      fills the frame nicely,
-  3. keeps template frames and clipart above the photo where the template
+  3. reads the template's function and artwork colours (haldi, mehndi,
+     sangeet, wedding, reception, pre-wedding, monochrome) and gives every
+     photo a matching album look: auto levels, colour balance, brightness /
+     contrast and vibrance (see color_grade.py). The same numbers go to the
+     Photoshop JSX as editable adjustments,
+  4. keeps template frames and clipart above the photo where the template
      puts them (the photo never lands on top of the frame),
-  4. when an LLM provider is configured, asks the model to review and refine
-     the photo-to-frame plan (smart decisions, not a fixed script).
+  5. when an LLM provider is configured, asks the model to review and refine
+     the photo-to-frame plan and the template mood.
 Offline, the built-in art-director rules make the same kind of decisions.
 """
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from ..config import load_settings
 from .ai_providers import chat as ai_chat
 from .ai_providers import provider_info
+from .color_grade import THEMES, detect_theme, theme_brief, theme_grade
 from .psd import inspect_template
 from .photoshop_skills import ALBUM_DIRECTOR_SKILLS
 
@@ -111,12 +118,15 @@ def frame_photo(photo: dict, ph: dict, want_zoom: float | None = None) -> dict:
         nw, nh = _crop_window(iw, ih, ph_ar, z)
         need_w = fw + (MIN_MARGIN_X * 2) * nw
         need_h = fh + (MIN_MARGIN_TOP + MIN_MARGIN_BOTTOM) * nh
+        # Face group should not be tiny in the frame (at least 16% of height).
         ok = need_w <= nw + 1e-9 and need_h <= nh + 1e-9 and fh >= 0.16 * nh
         return ok, nw, nh, need_w, need_h
 
     best_z = 1.0
     ok0, nw0, nh0, _nw, _nh = fits(1.0)
     if ok0:
+        # Zoom in gently while faces still fit and do not fill more than 62%
+        # of the frame height (keeps headroom and shoulders).
         z = 1.0
         while z < MAX_ZOOM:
             cand = min(MAX_ZOOM, z + 0.05)
@@ -127,11 +137,13 @@ def frame_photo(photo: dict, ph: dict, want_zoom: float | None = None) -> dict:
     elif want_zoom is not None:
         best_z = max(1.0, min(MAX_ZOOM, float(want_zoom)))
     nw, nh = _crop_window(iw, ih, ph_ar, best_z)
+    # Focus: centre on the face group, with a little extra headroom on top.
     fx0 = cx
     fy0 = cy + 0.03 * nh
     fx, fy = _clamp_focus(fx0, fy0, nw, nh)
     inside = count_faces_inside(faces, nw, nh, fx, fy)
     if inside < min(len(use), 1) or (inside < len(use) and not ok0):
+        # Try the largest face as the focus before accepting a cut.
         top = use[0]
         fx2, fy2 = _clamp_focus(float(top["x"]) + float(top["w"]) / 2.0,
                                 float(top["y"]) + float(top["h"]) / 2.0 + 0.03 * nh, nw, nh)
@@ -167,7 +179,7 @@ def score_photo(photo: dict, ph: dict, cls: str, used: set[int], order_idx: int 
     s_ar = float(ph.get("aspect") or 1.0)
     p_or, s_or = _orientation(p_ar), _orientation(s_ar)
     ori = 1.0 if p_or == s_or else (0.72 if "square" in (p_or, s_or) else 0.25)
-    waste = min(p_ar, s_ar) / max(p_ar, s_ar)
+    waste = min(p_ar, s_ar) / max(p_ar, s_ar)  # 1.0 = same aspect
     faces = _faces(photo)
     nf = int(photo.get("face_count") or len(faces))
     if cls in ("hero", "medium"):
@@ -182,6 +194,7 @@ def score_photo(photo: dict, ph: dict, cls: str, used: set[int], order_idx: int 
              + 0.06 * sharp + 0.06 * res)
     if int(photo.get("id") or 0) in used:
         score -= 10.0
+    # Prefer chronological order only as a tiny tie-breaker.
     score -= 0.0005 * abs(order_idx - int(photo.get("_order", order_idx)))
     return {"score": round(max(0.0, score), 4), "orientation": p_or,
             "orientation_match": p_or == s_or, "waste": round(waste, 3),
@@ -227,9 +240,10 @@ def plan_album_fill(template: dict, photos: list[dict], settings: dict | None = 
         raise ValueError("No photo placeholders found in this template.")
     for i, p in enumerate(usable):
         p["_order"] = i
+    theme = detect_theme(template)
     max_area = max(int(ph.get("area") or 1) for ph in phs)
     order = sorted(range(len(phs)),
-                   key=lambda i: -int(phs[i].get("area") or 1))
+                   key=lambda i: -int(phs[i].get("area") or 1))  # hero frames first
     used: set[int] = set()
     builtin: dict[int, dict] = {}
     shortlist: dict[int, list[dict]] = {}
@@ -273,6 +287,9 @@ def plan_album_fill(template: dict, photos: list[dict], settings: dict | None = 
                 "candidates": shortlist.get(ph["index"], []),
             } for ph in phs],
             "clipart": _clip_plan(template)[:20],
+            "theme": {"id": theme["id"], "label": theme["label"],
+                      "hint": theme.get("reason", ""), "palette": theme.get("palette", {})},
+            "theme_options": sorted(THEMES.keys()),
             "builtin_plan": [{"index": b["index"], "photo_id": b["photo_id"],
                               "zoom": b["zoom"], "fx": b["fx"], "fy": b["fy"]}
                              for b in sorted(builtin.values(), key=lambda x: x["index"])],
@@ -280,10 +297,15 @@ def plan_album_fill(template: dict, photos: list[dict], settings: dict | None = 
         prompt = (
             ALBUM_DIRECTOR_SKILLS +
             "\n\nTEMPLATE + PHOTO CANDIDATES (JSON):\n" + json.dumps(ctx, ensure_ascii=False)[:7000] +
-            "\n\nReturn ONLY JSON: {\"placements\":[{\"index\":<int>,\"photo_id\":<int>,"
+            "\n\nReturn ONLY JSON: {\"theme\":\"<one of theme_options>\","
+            "\"placements\":[{\"index\":<int>,\"photo_id\":<int>,"
             "\"zoom\":<1.0-2.2>,\"fx\":<0-1>,\"fy\":<0-1>,\"reason\":\"<short>\"}],"
-            "\"clipart_notes\":\"<short>\"} . Use each photo at most once, keep faces inside "
-            "the frame, respect the template's frame/clipart layering."
+            "\"clipart_notes\":\"<short>\"} . Pick the theme that matches the "
+            "template's function and colours (haldi = warm marigold, wedding = rich "
+            "red and gold, sangeet = night party, mehndi = henna green, reception = "
+            "soft gold, prewedding = airy pastel, monochrome = black and white). "
+            "Use each photo at most once, keep faces inside the frame, respect the "
+            "template's frame/clipart layering."
         )
         answer, err = ai_chat([{"role": "user", "content": prompt}], settings, timeout=45.0,
                               temperature=0.2)
@@ -318,6 +340,7 @@ def plan_album_fill(template: dict, photos: list[dict], settings: dict | None = 
                             "score": sc["score"], **fr,
                             "decided_by": "ai"}
                 else:
+                    # Same photo: accept AI zoom/focus only if faces stay safe.
                     z = _safe_float(item.get("zoom"), base["zoom"])
                     fx = _safe_float(item.get("fx"), base["fx"])
                     fy = _safe_float(item.get("fy"), base["fy"])
@@ -333,11 +356,13 @@ def plan_album_fill(template: dict, photos: list[dict], settings: dict | None = 
                                     "decided_by": "ai"}
                 reason = str(item.get("reason") or "").strip()
                 if reason:
-                    base = {**base, "reason": (reason + " " + base.get("reason", "")).strip()[:300]}
+                    base = {**base, "reason": reason + " " + base.get("reason", "")}
+                    base["reason"] = base["reason"].strip()[:300]
                 chosen[idx] = base
             if chosen:
                 merged = dict(builtin)
                 merged.update(chosen)
+                # Reassign built-in leftovers so no photo is used twice.
                 used_ids = {v["photo_id"] for v in merged.values()}
                 for idx in range(len(phs)):
                     if idx in chosen:
@@ -360,6 +385,13 @@ def plan_album_fill(template: dict, photos: list[dict], settings: dict | None = 
                 ai_note = str(obj.get("clipart_notes") or "").strip()[:300]
                 if err:
                     ai_note = (ai_note + f" (note: {err})").strip()
+                llm_theme = str(obj.get("theme") or "").strip().lower()
+                if llm_theme in THEMES and llm_theme != theme["id"]:
+                    theme = {**theme, "id": llm_theme, "theme": llm_theme,
+                             "label": THEMES[llm_theme]["label"], "source": "ai",
+                             "confidence": 0.8, "decided_by": "ai",
+                             "reason": "AI picked the template mood from its colours and text",
+                             "grade": theme_grade(llm_theme)}
         else:
             ai_note = f"{info['provider']} gave no usable plan; used built-in art director rules."
             if err:
@@ -379,6 +411,7 @@ def plan_album_fill(template: dict, photos: list[dict], settings: dict | None = 
         "template": {"path": template["path"], "filename": template["filename"],
                      "width": template["width"], "height": template["height"]},
         "provider": provider, "used_llm": used_llm, "note": ai_note,
+        "theme": theme,
         "placements": placements, "checks": checks,
         "clipart_plan": _clip_plan(template),
     }
@@ -454,7 +487,7 @@ def template_brief(template: dict) -> str:
             + f", {len(template.get('texts', []))} text layer(s)")
 
 
-def inspect_folder(folder: str, limit: int = 500):
+def inspect_folder(folder: str, limit: int = 500) -> list[dict]:
     """Browse a folder and inspect every PSD/PSB template inside it."""
     from .psd import list_psd_templates
     files = list_psd_templates(folder)
