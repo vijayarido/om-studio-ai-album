@@ -19,6 +19,7 @@ from ..core import voice as core_voice
 from ..core.ai_providers import suggest_style as core_suggest_style
 from ..core.analysis import analyze_image, analyze_row_to_fields
 from ..core.browser_agent import research as browser_research_core
+from ..core.color_grade import compute_grade, theme_brief
 from ..core.design import generate_design
 from ..core.events import cluster_events
 from ..core.folders import copy_originals, iter_images
@@ -51,7 +52,7 @@ AGENTS = [
     {"id": "photoshop", "name": "Photoshop Agent",
      "desc": "Inspects PSD/PSB templates and drives Photoshop with generated scripts."},
     {"id": "psd_album_agent", "name": "Smart Template Album Agent",
-     "desc": "Browses PSD template folders, picks the right photo per frame, fits every photo inside its frame, keeps frames/clipart above photos and frames faces safely. Runs live when switched on."},
+     "desc": "Browses PSD template folders, picks the right photo per frame, fits every photo inside its frame, keeps frames/clipart above photos, frames faces safely and applies a template-matched colour grade (haldi, mehndi, sangeet, wedding, reception, monochrome). Runs live when switched on."},
     {"id": "qc", "name": "Quality Control Agent",
      "desc": "Checks resolution, blur, faces, gutter, duplicates and print specs."},
     {"id": "export", "name": "Export Agent",
@@ -356,16 +357,26 @@ def _fill_inspected(store, tpl: dict, photos: list[dict], use_llm: bool = True,
     settings = load_settings()
     plan = plan_album_fill(tpl, photos, settings, use_llm=use_llm)
     placements = plan["placements"]
-    # Add template-pixel display rectangles for the Photoshop JSX.
+    theme = plan.get("theme") or {}
+    theme_id = theme.get("id") or "neutral"
+    # Add template-pixel display rectangles and the template-matched colour
+    # grade for the Photoshop JSX (same numbers as the preview renderer).
     jsx_placements = []
     for pl in placements:
         photo = next((p for p in photos if int(p.get("id") or -1) == int(pl["photo_id"])), None)
         disp = display_rect(photo, pl["bbox"], pl.get("zoom") or 1.0,
                             pl.get("fx"), pl.get("fy")) if photo else None
-        jsx_placements.append({**pl, "display": disp})
+        grade = None
+        if photo and photo.get("path"):
+            try:
+                grade = compute_grade(photo["path"], theme_id)
+            except Exception:
+                grade = None
+        pl["grade"] = grade
+        jsx_placements.append({**pl, "display": disp, "grade": grade})
     stem = _output_stem(tpl["path"])
     tpl_preview = store.root / "generated_assets" / "templates" / f"{stem}.jpg"
-    res = fill_template_preview(tpl, photos, tpl_preview, placements=placements)
+    res = fill_template_preview(tpl, photos, tpl_preview, placements=placements, theme=theme)
     # Keep a stable copy as the "last" preview for the PSD page.
     last_preview = store.root / "generated_assets" / "psd_template_preview.jpg"
     try:
@@ -397,18 +408,25 @@ def _fill_inspected(store, tpl: dict, photos: list[dict], use_llm: bool = True,
         "placements": res["placements"],
         "placements_count": len(res["placements"]),
         "overlay_layers": res.get("overlay_layers", 0),
+        "theme": {"id": theme_id, "label": theme.get("label", ""),
+                  "source": theme.get("source", "default"),
+                  "confidence": theme.get("confidence", 0.0),
+                  "reason": theme.get("reason", "")},
         "plan": {"provider": plan["provider"], "used_llm": plan["used_llm"],
                  "note": plan["note"], "checks": plan["checks"],
+                 "theme": theme,
                  "clipart_plan": plan["clipart_plan"]},
     }
     if not quiet:
         store.history("PSD template filled (smart preview + script)",
                       f"{tpl['filename']}: {len(placements)} frame(s), "
                       f"provider={plan['provider']}, faces_cut={plan['checks']['faces_cut']}, "
+                      f"colour grade={theme.get('label', '')}, "
                       "frames/clipart kept above photos, JSX saved")
         log(store, "psd_album_agent", "fill_template", "ok",
             f"{template_brief(tpl)} - {plan['checks']['placed']} photo(s) placed, "
-            f"{plan['checks']['faces_cut']} face(s) cut, decision={plan['provider']}")
+            f"{plan['checks']['faces_cut']} face(s) cut, decision={plan['provider']}, "
+            f"{theme_brief(theme)}")
         log(store, "photoshop", "fill_template", "ok",
             f"{tpl['filename']}: clipped preview generated; smart JSX ready at {last['jsx']} "
             "(run in Photoshop 2023 to create the PSD)")
@@ -475,6 +493,8 @@ def fill_template_folder_project(store, folder: str, job=None, only_new: bool = 
                             "jsx": last["jsx"], "placements": last["placements_count"],
                             "faces_cut": last["plan"]["checks"]["faces_cut"],
                             "provider": last["plan"]["provider"],
+                            "theme": last["theme"]["id"],
+                            "theme_label": last["theme"]["label"],
                             "placements_detail": last["placements"]})
             if results:
                 store.kv_set("psd_last", last)
