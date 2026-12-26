@@ -7,11 +7,11 @@ VIEWS.psd = async () => {
   const batch = p.psd_batch;
   const folder = p.template_folder || live.folder || '';
   const tpls = (p.templates || []).map((tp) => `<div class="list-row"><span><b>${esc(tp.filename)}</b><div class="muted small wrap">${esc(tp.path)}</div></span><span class="badge">${tp.placeholders ? tp.placeholders.length : 0} frames · ${tp.width}×${tp.height}</span></div>`).join('');
-  const results = batch && batch.results ? batch.results.map((r) => `<section class="card"><div class="card-head"><h3>${esc(r.filename)}</h3><span class="badge ${r.faces_cut ? 'warn' : 'ok'}">${r.placements} photo(s) · ${r.faces_cut} face(s) cut · ${esc(r.provider || 'builtin')}</span></div>
+  const results = batch && batch.results ? batch.results.map((r) => `<section class="card"><div class="card-head"><h3>${esc(r.filename)}</h3><span class="badge ${r.faces_cut ? 'warn' : 'ok'}">${r.placements} photo(s) · ${r.faces_cut} face(s) cut · ${esc(r.provider || 'builtin')}${r.theme_label ? ' · ' + esc(r.theme_label) : ''}</span></div>
     <img class="psd-preview" src="/api/projects/${S.projectId}/psd/preview?name=${encodeURIComponent(r.preview_name || '')}&t=${Date.now()}" alt="${esc(r.filename)} filled preview">
     <div class="row" style="margin-top:8px"><a class="btn small" href="/api/projects/${S.projectId}/psd/script?name=${encodeURIComponent(String(r.jsx || '').split('/').pop())}" download>Download JSX</a></div></section>`).join('') : '';
   $('#view').innerHTML = `
-  <div class="page-head"><div><h2>PSD Template Filler</h2><p class="muted">The smart agent reads every PSD/PSB template, picks the right photo per frame, fits it INSIDE the frame (faces safe, no cut), and keeps template frames/clipart above the photo. Browse a whole folder and fill every template in one run.</p></div></div>
+  <div class="page-head"><div><h2>PSD Template Filler</h2><p class="muted">The smart agent reads every PSD/PSB template, picks the right photo per frame, fits it INSIDE the frame (faces safe, no cut), keeps template frames/clipart above the photo, and gives every photo a matching album colour grade (haldi = warm marigold, wedding = rich red and gold, sangeet = night party, mehndi = henna green, monochrome = black and white). Browse a whole folder and fill every template in one run.</p></div></div>
   <div class="grid-2">
     <section class="card"><div class="card-head"><h3>1 · PSD template folder</h3></div>
       <label>Folder with PSD/PSB templates<div class="input-row"><input id="psdFolder" value="${esc(folder)}" placeholder="C:\\Templates\\Wedding PSD"><button class="btn small" id="psdBrowseFolder">${esc(t('browse'))}</button></div></label>
@@ -32,7 +32,7 @@ VIEWS.psd = async () => {
   <div class="row-between" style="margin:14px 0 6px"><h3>Filled previews${batch ? ` — ${batch.done}/${batch.total} template(s), ${batch.failed} failed` : ''}</h3>${last ? `<a class="btn small" href="/api/projects/${S.projectId}/psd/script" download>Download last JSX</a>` : ''}</div>
   ${results ? `<div class="grid-2">${results}</div>` : (last ? `<section class="card"><div class="card-head"><h3>${esc((last.template || {}).filename || 'Last template')}</h3><span class="badge ${(last.plan && last.plan.checks && last.plan.checks.faces_cut) ? 'warn' : 'ok'}">${(last.placements || []).length} photo(s) · ${esc((last.plan && last.plan.provider) || 'builtin')}</span></div>
     <img class="psd-preview" src="/api/projects/${S.projectId}/psd/preview?t=${Date.now()}" alt="Template fill preview">
-    <div class="muted small">Preview is a flat image with photos clipped inside their frames. For a real editable PSD, run the generated JSX in Photoshop: <b class="wrap">${esc(last.jsx)}</b> → output <b class="wrap">${esc(last.photoshop_output)}</b>.</div>
+    <div class="muted small">Template look: <b>${esc((last.theme && last.theme.label) || 'Natural')}</b>${last.theme && last.theme.reason ? ' — ' + esc(last.theme.reason) : ''}. Preview is a flat image with photos clipped inside their frames and graded with the same numbers the JSX applies in Photoshop. For a real editable PSD, run the generated JSX in Photoshop: <b class="wrap">${esc(last.jsx)}</b> → output <b class="wrap">${esc(last.photoshop_output)}</b>.</div>
     <div class="row" style="margin-top:10px"><button class="btn" id="psdRun">▶ Run in Photoshop (beta)</button></div></section>` : '<div class="muted small">Browse a template folder or inspect a template, then fill it. A clipped preview and a smart ExtendScript for Photoshop 2023 appear here.</div>')}`;
 
   $('#psdBrowseFolder').addEventListener('click', async () => {
@@ -151,7 +151,7 @@ VIEWS.agents = async () => {
   const a = await api(`/projects/${S.projectId}/agents`);
   const selStyle = (p.design && p.design.style) || p.style;
   $('#view').innerHTML = `
-  <div class="page-head"><div><h2>AI Agent Control Center</h2><p class="muted">11 specialist agents work through one orchestrator. Every action is logged in the project database.</p></div><button class="btn" id="agRefresh">${esc(t('refresh'))}</button></div>
+  <div class="page-head"><div><h2>AI Agent Control Center</h2><p class="muted">12 specialist agents work through one orchestrator. Every action is logged in the project database.</p></div><button class="btn" id="agRefresh">${esc(t('refresh'))}</button></div>
   <section class="card"><div class="card-head"><h3>Full Auto Pipeline</h3></div>
     <div class="row wrap"><label class="inline">Target photos <input id="agTarget" type="number" min="1" placeholder="Auto" style="width:110px"></label>
       <label class="inline">Style <select id="agStyle">${styleOptions(selStyle)}</select></label>
