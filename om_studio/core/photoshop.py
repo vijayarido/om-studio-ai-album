@@ -8,6 +8,7 @@ run it on your Windows PC with Photoshop 2023.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -77,8 +78,11 @@ def build_fill_jsx(template_path: str, out_psd: str, placements: list[dict],
       - Smart Object placeholder: contents are replaced, then cover-fitted to
         the frame and clipped to the placeholder rectangle with a layer mask.
     `placements[i]['display']` (left/top/width/height in template pixels)
-    carries the agent's zoom + focus framing. The template file is never
-    modified: the result is saved as a new PSD copy.
+    carries the agent's zoom + focus framing. `placements[i]['grade']`
+    (optional) carries the agent's template-matched colour grade: levels,
+    colour balance, brightness/contrast, hue/saturation, or desaturate for
+    a monochrome template. The template file is never modified: the result
+    is saved as a new PSD copy.
     """
     lines = [
         "#target photoshop",
@@ -106,6 +110,31 @@ def build_fill_jsx(template_path: str, out_psd: str, placements: list[dict],
         "  d.putPath(charIDToTypeID('null'), new File(filePath));",
         "  executeAction(stringIDToTypeID('placedLayerReplaceContents'), d, DialogModes.NO);",
         "}",
+        "function pct(v) { return Math.max(-100, Math.min(100, Math.round(v * 100))); }",
+        "function applyGrade(layer, g) {",
+        "  // Template-matched colour grade from the Om Studio album agent.",
+        "  if (!g) return;",
+        "  try {",
+        "    doc.activeLayer = layer;",
+        "    if (g.monochrome) {",
+        "      layer.adjustHueSaturation(0, -100, 0);",
+        "    }",
+        "    var lo = Math.max(0, Math.min(120, Math.round((g.auto_low || 0) * 255)));",
+        "    var hi = Math.min(255, Math.max(135, Math.round((g.auto_high == null ? 1 : g.auto_high) * 255)));",
+        "    if (lo > 1 || hi < 254) { layer.adjustLevels(lo, hi, 0, 255); }",
+        "    if (!g.monochrome) {",
+        "      var s = g.shadows || [0, 0, 0], m = g.midtones || [0, 0, 0], h = g.highlights || [0, 0, 0];",
+        "      layer.adjustColorBalance([pct(s[0]), pct(s[1]), pct(s[2])],",
+        "        [pct(m[0]), pct(m[1]), pct(m[2])], [pct(h[0]), pct(h[1]), pct(h[2])], true);",
+        "    }",
+        "    layer.adjustBrightnessContrast(pct(g.brightness || 0), pct(g.contrast || 0));",
+        "    if (!g.monochrome) {",
+        "      var sat = pct(g.saturation || 0) + Math.round((g.vibrance || 0) * 60);",
+        "      if (sat !== 0) { layer.adjustHueSaturation(0, Math.max(-100, Math.min(100, sat)), 0); }",
+        "    }",
+        "    LOG.push('Graded ' + layer.name + ' (' + g.theme + ')' + (g.monochrome ? ' - black and white' : ''));",
+        "  } catch (e) { LOG.push('Grade skipped on ' + layer.name + ': ' + e.message); }",
+        "}",
         "function maskOutsideRect(bbox) {",
         "  // Hide anything of the active layer outside the frame rectangle.",
         "  doc.selection.select([[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[2], bbox[3]], [bbox[0], bbox[3]]]);",
@@ -119,7 +148,7 @@ def build_fill_jsx(template_path: str, out_psd: str, placements: list[dict],
         "  executeAction(charIDToTypeID('Mk  '), d, DialogModes.NO);",
         "  doc.selection.deselect();",
         "}",
-        "function fitSmartPlaceholder(layer, filePath, bbox, disp) {",
+        "function fitSmartPlaceholder(layer, filePath, bbox, disp, grade) {",
         "  // Replace Smart Object contents, then cover-fit the frame and clip overflow.",
         "  replaceSmart(layer, filePath);",
         "  doc.activeLayer = layer;",
@@ -141,8 +170,9 @@ def build_fill_jsx(template_path: str, out_psd: str, placements: list[dict],
         "  layer.translate(dx, dy);",
         "  // Overhanging pixels are hidden by a frame-rectangle layer mask.",
         "  maskOutsideRect(bbox);",
+        "  applyGrade(layer, grade);",
         "}",
-        "function placeIntoFrame(placeholder, layer, filePath, bbox, disp) {",
+        "function placeIntoFrame(placeholder, layer, filePath, bbox, disp, grade) {",
         "  // bbox = [left, top, right, bottom] in template pixels.",
         "  // disp = full photo rectangle in template pixels (agent zoom + focus).",
         "  doc.activeLayer = layer;",
@@ -166,6 +196,7 @@ def build_fill_jsx(template_path: str, out_psd: str, placements: list[dict],
         "  placed.translate(left - b[0].as('px'), top - b[1].as('px'));",
         "  // Clip the photo INSIDE the placeholder shape: the placeholder layer is the clipping base.",
         "  placed.grouped = true;",
+        "  applyGrade(placed, grade);",
         "  return placed;",
         "}",
     ]
@@ -177,17 +208,24 @@ def build_fill_jsx(template_path: str, out_psd: str, placements: list[dict],
         disp_js = ("{left:%s, top:%s, width:%s, height:%s}" %
                    (disp.get("left", 0), disp.get("top", 0),
                     disp.get("width", 0), disp.get("height", 0)))
+        grade = pl.get("grade") if isinstance(pl.get("grade"), dict) else None
+        if grade:
+            grade = {k: grade.get(k) for k in (
+                "theme", "auto_low", "auto_high", "brightness", "contrast", "saturation",
+                "vibrance", "monochrome", "shadows", "midtones", "highlights")}
+        grade_js = json.dumps(grade) if grade else "null"
         lines += [
             "(function () {",
             "  var layer = findLayer(doc, " + _jsx_str(pl["layer"]) + ");",
             "  if (!layer) { LOG.push('Missing layer: ' + " + _jsx_str(pl["layer"]) + "); return; }",
             "  var bbox = " + str(list(pl["bbox"])) + ";",
             "  var disp = " + disp_js + ";",
+            "  var grade = " + grade_js + ";",
             "  try {",
             "    if (layer.kind == LayerKind.SMARTOBJECT) {",
-            "      fitSmartPlaceholder(layer, " + _jsx_str(photo) + ", bbox, disp);",
+            "      fitSmartPlaceholder(layer, " + _jsx_str(photo) + ", bbox, disp, grade);",
             "    } else {",
-            "      placeIntoFrame(layer, layer, " + _jsx_str(photo) + ", bbox, disp);",
+            "      placeIntoFrame(layer, layer, " + _jsx_str(photo) + ", bbox, disp, grade);",
             "    }",
             "    LOG.push('Filled ' + " + _jsx_str(pl["layer"]) + " + ' with ' + " + _jsx_str(Path(photo).name) + ");",
             "  } catch (e) { LOG.push('Error on ' + " + _jsx_str(pl["layer"]) + " + ': ' + e.message); }",

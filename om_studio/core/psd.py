@@ -8,7 +8,8 @@ A template is inspected layer by layer so the album agent can see:
 fill_template_preview() places each photo INSIDE its placeholder frame:
 the crop is clipped to the placeholder's own shape and the template layers
 that sit above the placeholder (frames, borders, clipart) stay ON TOP of the
-photo. A photo never pastes over the frame any more.
+photo. A photo never pastes over the frame any more. Each photo can get the
+agent's template-matched colour grade before it is placed.
 """
 from __future__ import annotations
 
@@ -244,12 +245,56 @@ def list_psd_templates(folder: str, recursive: bool = True) -> list[dict]:
     return out
 
 
+_EFFECT_SKIP_KINDS = {"shape", "solidcolor", "gradientfill", "patternfill", "adjustment",
+                       "levels", "curves", "vector"}
+
+
+def safe_composite(psd, layer_filter=None):
+    """Composite a PSD even when an optional dependency is missing.
+
+    psd-tools needs scipy for stroke/drop-shadow/glow/gradient-fill effects
+    and aggdraw for vector shapes. Real templates often use them. When those
+    packages are not installed, composite again without the effect layers
+    (and finally without vector kinds) so a preview can still be generated.
+    The app ships with psd-tools[composite] (scipy + aggdraw), so this is a
+    safety net for old or broken installs.
+    """
+    def run(skip_effects: bool, skip_vector_kinds: bool):
+        def keep(layer):
+            if layer_filter is not None and not layer_filter(layer):
+                return False
+            if skip_effects:
+                try:
+                    if layer.has_effects():
+                        return False
+                except Exception:
+                    pass
+            if skip_vector_kinds and str(getattr(layer, "kind", "")) in _EFFECT_SKIP_KINDS:
+                return False
+            return True
+        return psd.composite(layer_filter=keep, alpha=0.0, color=0.0)
+
+    try:
+        return run(False, False)
+    except ImportError as exc:
+        msg = str(exc).lower()
+        if not any(k in msg for k in ("scipy", "aggdraw")):
+            raise
+    for skip_effects, skip_vector in ((True, False), (True, True)):
+        try:
+            return run(skip_effects, skip_vector)
+        except ImportError:
+            continue
+        except Exception:
+            break
+    return None
+
+
 def _overlay_image(psd, above_idents: set, size: tuple[int, int]):
     """Composite only the layers that sit above the placeholders."""
     if not above_idents:
         return None
-    img = psd.composite(layer_filter=lambda layer: _ident(layer) in above_idents,
-                        alpha=0.0, color=0.0)
+    img = safe_composite(psd, layer_filter=lambda layer: _ident(layer) in above_idents)
     if img is None:
         return None
     if img.size != size:
@@ -258,7 +303,8 @@ def _overlay_image(psd, above_idents: set, size: tuple[int, int]):
 
 
 def fill_template_preview(template: dict, photos: list[dict], out_path: str | Path,
-                          placements: list[dict] | None = None) -> dict:
+                          placements: list[dict] | None = None,
+                          theme: dict | str | None = None) -> dict:
     """Fill template placeholders with photos and save a preview JPEG.
 
     Photos are clipped to the placeholder's own shape mask. Template layers
@@ -266,10 +312,15 @@ def fill_template_preview(template: dict, photos: list[dict], out_path: str | Pa
     TOP of the photos, so each photo stays inside its frame.
     `placements` (optional) carries the agent's decisions per placeholder:
     photo_id, zoom, fx, fy, reason. Without it a default order fill is used.
+    `theme` (optional) is the agent's template theme (id or detect_theme()
+    dict): every photo gets the matching colour grade (auto levels, colour
+    balance, brightness/contrast, vibrance) before it is placed.
     """
     from psd_tools import PSDImage
+    from .color_grade import apply_grade, compute_grade, grade_summary
     if not photos and not placements:
         raise ValueError("No selected photos available to fill the template.")
+    theme_id = theme.get("id") if isinstance(theme, dict) else theme
     psd = PSDImage.open(template["path"])
     W, H = int(psd.width), int(psd.height)
     by_id = {int(p["id"]): p for p in photos if p.get("id") is not None}
@@ -295,7 +346,7 @@ def fill_template_preview(template: dict, photos: list[dict], out_path: str | Pa
                 ph_idents.add(_ident(layer))
                 layer_by_ident[_ident(layer)] = layer
 
-    base = psd.composite(layer_filter=lambda layer: _ident(layer) not in ph_idents)
+    base = safe_composite(psd, layer_filter=lambda layer: _ident(layer) not in ph_idents)
     if base is None:
         raise ValueError("Could not read the template composite image.")
     base = base.convert("RGB")
@@ -353,6 +404,7 @@ def fill_template_preview(template: dict, photos: list[dict], out_path: str | Pa
             "fx": pl.get("fx"), "fy": pl.get("fy"), "zoom": pl.get("zoom", 1.0),
             "reason": pl.get("reason", ""), "faces_cut": pl.get("faces_cut", 0),
             "z_relation": "above_frames" if ph.get("frame_above") else "clear",
+            "grade": grade_summary(pl.get("grade")),
         }
         if not photo or not photo.get("path"):
             entry["error"] = "No photo assigned"
@@ -363,6 +415,12 @@ def fill_template_preview(template: dict, photos: list[dict], out_path: str | Pa
             faces = json.loads(photo.get("faces_json") or "[]")
             crop = crop_for_slot(img, w, h, faces, float(pl.get("zoom") or 1.0),
                                  pl.get("fx"), pl.get("fy"))
+            if theme_id:
+                done = pl.get("grade")
+                grade = (done if isinstance(done, dict) and "auto_low" in done
+                         else compute_grade(img, str(theme_id)))
+                crop = apply_grade(crop, grade)
+                entry["grade"] = grade_summary(grade)
             layer = ph_layers[i]
             mask = _layer_alpha_mask(layer, w, h) if layer is not None else None
             if mask is None:
