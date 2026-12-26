@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 from psd_tools import PSDImage
 
 from om_studio.agents import orchestrator as orch
-from om_studio.core import live_agent, template_agent
+from om_studio.core import color_grade, live_agent, template_agent
 from om_studio.core.psd import fill_template_preview, inspect_template, list_psd_templates
 from om_studio.core.psd_writer import write_psd
 from om_studio.store import new_project
@@ -214,6 +214,135 @@ def test_display_rect_maps_crop_to_template_pixels(tmp_path):
     # Crop is square (same aspect as the frame) and centred.
     x0, y0, x1, y1 = d["crop"]
     assert abs((x1 - x0) - (y1 - y0)) <= 1
+
+
+def test_safe_composite_skips_effect_layers_when_scipy_is_missing(tmp_path, monkeypatch):
+    """A template with stroke/glow effects must still fill when scipy is absent."""
+    from psd_tools import PSDImage
+    from psd_tools.api.layers import Layer
+
+    tpl = inspect_template(str(_template_with_frame(tmp_path / "framed.psd")))
+    photo = _photo(tmp_path / "p1.jpg", color=(0, 220, 0))
+    plan = template_agent.plan_album_fill(tpl, [photo], settings={"ai_provider": "none"})
+
+    # Pretend the frame layer carries a stroke effect.
+    monkeypatch.setattr(Layer, "has_effects",
+                        lambda self, enabled=True, name=None: self.name == "Frame Border")
+    orig_composite = PSDImage.composite
+
+    def fake_composite(self, viewport=None, force=False, color=1.0, alpha=0.0,
+                       layer_filter=None, ignore_preview=False, apply_icc=True):
+        for layer in self.descendants():
+            if layer_filter is not None and not layer_filter(layer):
+                continue
+            if layer.has_effects():
+                raise ImportError("Stroke effects require: scipy\n\nInstall with:\n    pip install scipy")
+        return orig_composite(self, viewport=viewport, force=force, color=color, alpha=alpha,
+                              layer_filter=layer_filter, ignore_preview=ignore_preview,
+                              apply_icc=apply_icc)
+
+    monkeypatch.setattr(PSDImage, "composite", fake_composite)
+    out = tmp_path / "preview_no_scipy.jpg"
+    res = fill_template_preview(tpl, [photo], out, placements=plan["placements"])
+    assert out.exists() and res["size"] == [600, 300]
+    r, g, b = Image.open(out).convert("RGB").getpixel((150, 150))
+    assert g > 150 and r < 120 and b < 120, (r, g, b)  # photo still placed inside the frame
+
+
+def test_theme_detection_and_template_matched_grading(tmp_path):
+    # Haldi template: file name and bright marigold background.
+    haldi = write_psd(tmp_path / "templates" / "Haldi 1.psd", 600, 300, [
+        {"name": "Background", "left": 0, "top": 0,
+         "image": Image.new("RGBA", (600, 300), (245, 200, 40, 255))},
+        {"name": "Photo 1", "left": 40, "top": 50,
+         "image": Image.new("RGBA", (200, 200), (80, 80, 80, 255))},
+    ])
+    tpl = inspect_template(str(haldi))
+    theme = color_grade.detect_theme(tpl)
+    assert theme["id"] == "haldi" and theme["source"] == "name/text"
+
+    grey = tmp_path / "neutral.jpg"
+    Image.new("RGB", (300, 200), (120, 120, 120)).save(grey, "JPEG", quality=95)
+    grade = color_grade.compute_grade(str(grey), "haldi")
+    graded = color_grade.apply_grade(Image.open(grey), grade)
+    r0, g0, b0 = Image.open(grey).convert("RGB").getpixel((20, 20))
+    r1, g1, b1 = graded.getpixel((20, 20))
+    assert (r1 - b1) > (r0 - b0) + 8, (r1, g1, b1)  # haldi look is warmer
+
+    photo = _photo(tmp_path / "p2.jpg", color=(120, 120, 130))
+    plan = template_agent.plan_album_fill(tpl, [photo], settings={"ai_provider": "none"})
+    assert plan["theme"]["id"] == "haldi"
+    pv = tmp_path / "haldi_preview.jpg"
+    res = fill_template_preview(tpl, [photo], pv, placements=plan["placements"], theme=plan["theme"])
+    assert res["placements"][0]["grade"]["theme"] == "haldi"
+    assert res["placements"][0]["grade"]["temp"] > 0
+    assert pv.exists()
+
+    # No keyword in the name: the artwork colours decide (red -> wedding).
+    red = write_psd(tmp_path / "templates" / "template_9.psd", 600, 300, [
+        {"name": "Background", "left": 0, "top": 0,
+         "image": Image.new("RGBA", (600, 300), (170, 20, 30, 255))},
+        {"name": "Photo 1", "left": 40, "top": 50,
+         "image": Image.new("RGBA", (200, 200), (80, 80, 80, 255))},
+    ])
+    th_red = color_grade.detect_theme(inspect_template(str(red)))
+    assert th_red["id"] == "wedding" and th_red["source"] == "artwork"
+
+    # Near-grey light artwork -> monochrome: the grade desaturates the photo.
+    mono = write_psd(tmp_path / "mono.psd", 600, 300, [
+        {"name": "Background", "left": 0, "top": 0,
+         "image": Image.new("RGBA", (600, 300), (240, 240, 240, 255))},
+        {"name": "Photo 1", "left": 40, "top": 50,
+         "image": Image.new("RGBA", (200, 200), (80, 80, 80, 255))},
+    ])
+    th_mono = color_grade.detect_theme(inspect_template(str(mono)))
+    assert th_mono["id"] == "monochrome"
+    colour = tmp_path / "colour.jpg"
+    Image.new("RGB", (300, 200), (200, 80, 60)).save(colour, "JPEG", quality=95)
+    mono_grade = color_grade.compute_grade(str(colour), "monochrome")
+    out = color_grade.apply_grade(Image.open(colour), mono_grade)
+    rr, gg, bb = out.getpixel((20, 20))
+    assert rr == gg == bb, (rr, gg, bb)
+
+
+def test_llm_can_pick_theme_and_unknown_theme_is_ignored(tmp_path, monkeypatch):
+    p1 = _photo(tmp_path / "a.jpg")
+    tpl = inspect_template(str(_template_simple(tmp_path / "tpl.psd", n=1)))
+    settings = {"ai_provider": "ollama", "ollama_model": "m", "ollama_url": "http://x"}
+    monkeypatch.setattr(template_agent, "provider_info",
+                        lambda s=None: {"provider": "ollama", "configured": True, "model": "m"})
+    monkeypatch.setattr(template_agent, "ai_chat", lambda *a, **k: (
+        json.dumps({"theme": "haldi", "placements": [
+            {"index": 0, "photo_id": p1["id"], "zoom": 1.0, "fx": 0.5, "fy": 0.5,
+             "reason": "haldi photos are bright and warm"}]}), ""))
+    plan = template_agent.plan_album_fill(tpl, [p1], settings=settings, use_llm=True)
+    assert plan["theme"]["id"] == "haldi" and plan["theme"]["source"] == "ai"
+
+    monkeypatch.setattr(template_agent, "ai_chat", lambda *a, **k: (
+        json.dumps({"theme": "rainbow", "placements": [
+            {"index": 0, "photo_id": p1["id"], "zoom": 1.0, "fx": 0.5, "fy": 0.5,
+             "reason": "test"}]}), ""))
+    plan2 = template_agent.plan_album_fill(tpl, [p1], settings=settings, use_llm=True)
+    assert plan2["theme"]["id"] in color_grade.THEMES and plan2["theme"]["id"] != "rainbow"
+
+
+def test_jsx_applies_template_grade(tmp_path):
+    from om_studio.core.photoshop import build_fill_jsx
+    photo = tmp_path / "p.jpg"
+    Image.new("RGB", (400, 300), (120, 90, 80)).save(photo, "JPEG")
+    grade = color_grade.compute_grade(str(photo), "wedding")
+    pl = {"layer": "Photo 1", "photo": str(photo), "bbox": [50, 50, 250, 250],
+          "display": {"left": 0, "top": 10, "width": 400, "height": 300},
+          "grade": grade, "reason": "test", "zoom": 1.2, "fx": 0.5, "fy": 0.4}
+    jsx = build_fill_jsx(str(tmp_path / "t.psd"), str(tmp_path / "out.psd"), [pl])
+    for call in ("function applyGrade", "adjustLevels", "adjustColorBalance",
+                 "adjustBrightnessContrast", "adjustHueSaturation", '"theme": "wedding"'):
+        assert call in jsx, call
+    assert "placed.grouped = true" in jsx  # still clipped inside the frame
+
+    mono = {**pl, "grade": color_grade.compute_grade(str(photo), "monochrome")}
+    jsx_mono = build_fill_jsx(str(tmp_path / "t.psd"), str(tmp_path / "out.psd"), [mono])
+    assert '"monochrome": true' in jsx_mono
 
 
 def _setup_project(tmp_path, monkeypatch, demo_folder):
